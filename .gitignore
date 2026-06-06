@@ -1,0 +1,31 @@
+# 1. Bảo mật (QUAN TRỌNG NHẤT)
+.env
+.env.local
+.env.*.local
+
+# 2. Dữ liệu nặng và Local State (Không cần thiết cho source code)
+data/chroma_db/
+data/chunks/
+data/markdown/
+data/papers/*.pdf
+*.pdf
+
+# 3. Python & uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# 4. IDE và OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+uv.lock
+gen_tree.py
+cautruc_clean.txt

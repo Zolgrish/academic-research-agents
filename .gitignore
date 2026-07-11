@@ -8,6 +8,7 @@ data/chroma_db/
 data/chunks/
 data/markdown/
 data/papers/*.pdf
+data/reports/*
 *.pdf
 
 # 3. Python & uv

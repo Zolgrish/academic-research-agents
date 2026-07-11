@@ -1,4 +1,4 @@
-from typing import TypedDict, List, Annotated
+from typing import TypedDict, List, Annotated, Optional
 import operator
 
 class ResearchState(TypedDict):
@@ -13,6 +13,11 @@ class ResearchState(TypedDict):
     
     # Output của Analyzer Agent (JSON đã được trích xuất)
     analyses: Annotated[List[dict], operator.add]
+
+    literature_review: str
+
+    critique_result: Optional[dict] 
+    retry_count: int
     
     # Trạng thái và lỗi (nếu có)
     status: str

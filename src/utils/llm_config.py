@@ -7,30 +7,50 @@ ROOT_DIR = Path(__file__).parent.parent.parent
 load_dotenv(dotenv_path=ROOT_DIR / ".env", override=True)
 
 OLLAMA_BASE = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:9b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:14b-instruct-q5_K_M") 
 
+# LLM chính: Dùng cho Analyzer
 primary_llm = LLM(
     model=f"ollama/{OLLAMA_MODEL}",
     base_url=OLLAMA_BASE,
-    temperature=0.0,
+    temperature=0.1,
     timeout=300,
-    keep_alive="5m",
+    num_ctx=16384,
+    max_tokens=4096,
+    top_p=0.9,
+    repeat_penalty=1.1,
+    num_retries=0  
 )
 
+# LLM nhanh: Dùng cho Search
 fast_llm = LLM(
     model=f"ollama/{OLLAMA_MODEL}",
     base_url=OLLAMA_BASE,
-    temperature=0.0,
+    temperature=0.1,
+    timeout=60,
+    keep_alive="10m",
+    num_ctx=8192,
+    top_p=0.9,
+    repeat_penalty=1.1,
+    num_retries=0  
+)
+
+# LLM sáng tạo: Dùng cho Synthesizer
+creative_llm = LLM(
+    model="groq/llama-3.3-70b-versatile",
+    api_key=os.getenv("GROQ_API_KEY"),
+    temperature=0.3,
     timeout=120,
-    keep_alive="5m",
+    num_retries=2    
 )
 
 backup_llm = (
     LLM(
-        model="groq/qwen-qwq-32b",
+        model="groq/qwen/qwen3-32b",
         api_key=os.getenv("GROQ_API_KEY"),
-        temperature=0.0,
+        temperature=0.1,
         timeout=120,
+        num_retries=2
     )
     if os.getenv("GROQ_API_KEY")
     else primary_llm
@@ -41,4 +61,6 @@ def get_llm(tier: str = "primary") -> LLM:
         return fast_llm
     if tier == "backup":
         return backup_llm
+    if tier == "creative":
+        return creative_llm
     return primary_llm

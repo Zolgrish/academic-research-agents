@@ -3,7 +3,14 @@ from typing import List, Literal
 
 class PaperMetadata(BaseModel):
     title: str = Field(..., description="Full title of the paper")
-    authors: List[str] = Field(..., description="List of author names (first 5)")
+    authors: List[str] = Field(
+        ..., 
+        description=(
+            "List of actual human author names (e.g., ['Shailja Gupta', 'Rajesh Ranjan']). "
+            "CRITICAL: NEVER extract arXiv subject categories (such as 'Information Retrieval', 'Computer Science'), "
+            "institutions, or departments as author names."
+        )
+    )
     year: int = Field(..., description="Publication year")
     venue: str = Field(..., description="Conference/journal name")
 
@@ -17,9 +24,14 @@ class Methodology(BaseModel):
     technical_details: str = Field(..., min_length=50, max_length=1000)
 
 class ExperimentalSetup(BaseModel):
-    datasets: List[str] = Field(default_factory=list, max_items=50)
-    baselines: List[str] = Field(default_factory=list, max_items=30)
-    evaluation_metrics: List[str] = Field(default_factory=list, max_items=30)
+    datasets: List[str] = Field(
+        default_factory=list, 
+        description="Dành cho bài Research: Các tập dữ liệu được dùng thí nghiệm. Dành cho bài Survey: Danh sách các bộ dữ liệu/benchmarks phổ biến được bài viết liệt kê hoặc đánh giá."
+    )
+    evaluation_metrics: List[str] = Field(
+        default_factory=list, 
+        description="Các chỉ số đánh giá được sử dụng hoặc được thảo luận nhiều trong bài báo."
+    )
 
 class KeyFindings(BaseModel):
     main_results: str = Field(..., min_length=30, max_length=1000)

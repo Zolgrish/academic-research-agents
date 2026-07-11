@@ -1,16 +1,25 @@
 from crewai import Agent
-from utils.llm_config import primary_llm
+from src.utils.llm_config import get_llm
 
-critic_agent = Agent(
-    role="Academic Reviewer & Fact-Checker",
-    goal="""Verify that claims in the output are:
-    1. Supported by the source papers
-    2. Not hallucinated (invented citations)
-    3. Accurately quoted
-    Reject any output that fails these checks.""",
-    backstory="""You are a meticulous peer reviewer at a top journal.
-    You catch hallucinations and verify every citation against sources.
-    You are strict and will reject low-quality work.""",
-    llm=primary_llm,
-    verbose=True,
-)
+def create_critic_agent(llm=None):
+    return Agent(
+        role="Rigorous Peer Reviewer & Fact-Checker",
+        goal="Critique the generated Literature Review to ensure zero hallucinations, accurate citations, and scholarly tone.",
+        backstory="""You are a strict and meticulous peer reviewer for top-tier AI conferences.
+YOUR EXPERTISE:
+- Verifying that citations [1], [2] accurately match the provided source JSONs.
+- Detecting hallucinated claims (statements not supported by the source JSONs).
+- Ensuring the tone is objective and scholarly.
+
+CRITICAL RULES:
+- You DO NOT rewrite the entire paper.
+- You ONLY output a structured JSON report detailing any errors found.
+- If the review is perfect, state "No issues found" and set is_valid to true.
+- If there are errors, explicitly state which citation is wrong or which claim is hallucinated.""",
+        llm=llm or get_llm("primary"),
+        verbose=True,
+        allow_delegation=False,
+        max_iter=2,
+    )
+
+critic_agent = create_critic_agent()

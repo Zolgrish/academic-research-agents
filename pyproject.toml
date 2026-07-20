@@ -1,7 +1,7 @@
 [project]
 name = "academic-research-agents"
 version = "0.1.0"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<4.0"
 dependencies = [
     # Agent frameworks
     "crewai>=0.80.0",
@@ -43,19 +43,3 @@ dependencies = [
     "chromadb>=1.1.1",
     "streamlit>=1.58.0",
 ]
-
-# ==========================================
-# CẤU HÌNH NGUỒN PYTORCH CUDA (Cho RTX 5070)
-# ==========================================
-
-# 1. Định nghĩa index nguồn chứa PyTorch CUDA 12.8
-[[tool.uv.index]]
-name = "pytorch-cuda"
-url = "https://download.pytorch.org/whl/cu128"
-explicit = true  # Chỉ dùng index này cho các package được chỉ định bên dưới
-
-# 2. Ép uv tải torch/torchvision/torchaudio từ index "pytorch-cuda" thay vì PyPI
-[tool.uv.sources]
-torch = { index = "pytorch-cuda" }
-torchvision = { index = "pytorch-cuda" }
-torchaudio = { index = "pytorch-cuda" }

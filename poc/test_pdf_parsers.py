@@ -1,4 +1,3 @@
-# poc/test_pdf_parsers.py
 import time
 from pathlib import Path
 from rich import print

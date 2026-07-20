@@ -1,4 +1,3 @@
-# poc/test_parser_agent.py
 """
 Test Parser Agent: Tự động tải và parse paper RAG kinh điển
 """

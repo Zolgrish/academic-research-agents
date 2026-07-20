@@ -1,4 +1,3 @@
-# poc/test_full_pipeline.py
 import sys
 import json
 from pathlib import Path

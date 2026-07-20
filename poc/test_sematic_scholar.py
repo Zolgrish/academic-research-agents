@@ -1,4 +1,3 @@
-# poc/test_semantic_scholar.py
 from semanticscholar import SemanticScholar
 from rich import print
 import os

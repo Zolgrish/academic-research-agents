@@ -1,4 +1,3 @@
-# poc/test_arxiv.py
 import arxiv
 from rich import print
 

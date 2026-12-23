@@ -3,14 +3,13 @@ import sys
 import os
 from pathlib import Path
 from datetime import datetime
-import json
 
 # Thêm path để import các module
 sys.path.append(os.path.abspath(os.path.dirname(__file__)))
 
 from src.graph.workflow import research_graph, MAX_REVISIONS
 from src.utils.llm_config import OLLAMA_MODEL
-from src.utils.knowledge_base import rag_query, search_knowledge_base, get_chroma_collection
+from src.utils.knowledge_base import rag_query, get_chroma_collection
 
 
 def review_warning(state: dict) -> str:

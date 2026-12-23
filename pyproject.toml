@@ -8,12 +8,9 @@ dependencies = [
     "crewai-tools>=0.14.0",
     "langgraph>=0.2.50",
     "langchain-ollama>=0.2.1",
-    "langchain-groq>=0.2.2",
     # LLM Backend
     "litellm>=1.75.4",
-    "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
-    "apscheduler>=3.10.4",
     "email-validator>=2.2.0",
     # Academic APIs
     "arxiv>=2.1.3",
@@ -25,7 +22,6 @@ dependencies = [
     "python-dotenv>=1.0.1",
     "pydantic>=2.9.2",
     "rich>=13.9.4",
-    "jupyter>=1.1.1",
     # Observability
     "langsmith>=0.1.140",
     # PyTorch với CUDA support (cho RTX 5070)

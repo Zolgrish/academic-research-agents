@@ -67,39 +67,11 @@ def _extract_raw_headings(lines: list) -> list:
             continue
     return headings
 
-# ==========================================
-# PRECOMPILED REGEXES (Tối ưu performance)
-# ==========================================
-PARTICLES = r"(?:van|der|de|la|von|di|den|da|du|le|el)"
-NAME_RE = re.compile(
-    rf"\b(?:[A-Z][a-z']+|[A-Z]\.?|{PARTICLES})"
-    rf"(?:\s+(?:[A-Z][a-z']+|[A-Z]\.?|{PARTICLES}))*"
-    rf"\s+[A-Z][a-z']+\b"
-)
-FILE_YEAR_RE = re.compile(r'^(\d{2})\d{2}')
-ARXIV_YEAR_RE = re.compile(r'(?:arXiv|arxiv)[\s:]*(\d{2})\d{2}\.\d+', re.I)
-GEN_YEAR_RE = re.compile(r'\b(199\d|20[0-2]\d)\b')
-TITLE_WORDS_RE = re.compile(r'[a-z]+')
-PREPRINT_NOTICES_RE = re.compile(
-    r'^This is a preprint under review at .*?\. Do not redistribute the final version without permission\.\s*'
-    r'|^arXiv:\d{4}\.\d+.*',
-    flags=re.IGNORECASE
-)
-MARKUP_RE = re.compile(r'[*_`#]')
-HASH_PREFIX_RE = re.compile(r'^\s*#*\s*')
-IMG_RE = re.compile(r'!\[[^\]]*\]\([^)]+\)')
-WORD_COUNT_RE = re.compile(r'[A-Za-z][A-Za-z\-]+')
-SUP_SUB_RE = re.compile(r'</?sup>|</?sub>')
-PAREN_RE = re.compile(r'\([^)]*\)')
-EMAIL_RE = re.compile(r'[\w\.-]+@[\w\.-]+')
-CLEAN_CHARS_RE = re.compile(r'[^a-zA-Z\.\-,;\s\']') # Giữ lại dấu nháy đơn cho O'Neil
-
 def extract_metadata(markdown: str, filename: str = "") -> dict:
     """
     Trích xuất metadata cơ bản từ markdown.
     Mục tiêu:
     - Tìm title tương đối ổn định ở đầu file
-    - Trích xuất author ít nhầm hơn
     - Suy luận year từ filename / arXiv / header
     """
 
@@ -118,16 +90,6 @@ def extract_metadata(markdown: str, filename: str = "") -> dict:
             flags=re.IGNORECASE
         )
         return text.strip()
-
-    def normalize_all_caps_words(text: str) -> str:
-        words = text.split()
-        normalized = []
-        for w in words:
-            if w.isupper() and len(w) > 1:
-                normalized.append(w.capitalize())
-            else:
-                normalized.append(w)
-        return " ".join(normalized)
 
     def looks_like_title(line: str) -> bool:
         t = _strip_markup(re.sub(r'^\s*#*\s*', '', line)).strip()
@@ -166,25 +128,6 @@ def extract_metadata(markdown: str, filename: str = "") -> dict:
 
         return True
 
-    def is_bad_author_chunk(text: str, title: str, org_keywords: set, academic_stopwords: set) -> bool:
-        lower = text.lower()
-        if any(k in lower for k in org_keywords):
-            return True
-
-        words = [w for w in re.findall(r'[a-z]+', lower) if len(w) > 1]
-        if not words:
-            return True
-
-        if any(w in academic_stopwords for w in words):
-            return True
-
-        if title:
-            title_words = set(re.findall(r'[a-z]+', title.lower()))
-            if all(w in title_words for w in words):
-                return True
-
-        return False
-
     lines = markdown.splitlines()
     header_text = "\n".join(lines[:60])
 
@@ -192,9 +135,8 @@ def extract_metadata(markdown: str, filename: str = "") -> dict:
     # TITLE
     # =========================
     title = ""
-    title_idx = None
 
-    for i, line in enumerate(lines[:40]):
+    for line in lines[:40]:
         clean_line = re.sub(r'^\s*#*\s*', '', line).strip()
         if not clean_line:
             continue
@@ -211,11 +153,10 @@ def extract_metadata(markdown: str, filename: str = "") -> dict:
 
         if looks_like_title(candidate):
             title = candidate
-            title_idx = i
             break
 
     if not title:
-        for i, line in enumerate(lines[:80]):
+        for line in lines[:80]:
             clean_line = re.sub(r'^\s*#*\s*', '', line).strip()
             clean_line = clean_preprint_notices(clean_line)
             candidate = _strip_markup(clean_line)
@@ -231,7 +172,6 @@ def extract_metadata(markdown: str, filename: str = "") -> dict:
                 and len(re.findall(r'[A-Za-z][A-Za-z\-]+', candidate)) >= 4
             ):
                 title = candidate
-                title_idx = i
                 break
 
     # =========================
@@ -255,155 +195,8 @@ def extract_metadata(markdown: str, filename: str = "") -> dict:
             if general_year_match:
                 year = int(general_year_match.group(1))
 
-    # =========================
-    # AUTHORS
-    # =========================
-    org_keywords = {
-        'university', 'institute', 'department', 'school', 'lab', 'laboratory',
-        'center', 'centre', 'research', 'national', 'computational', 'sciences',
-        'college', 'ministry', 'agency', 'organization', 'corporation',
-        'company', 'foundation', 'academy', 'hospital', 'clinic',
-        'independent', 'researcher', 'united', 'states', 'usa', 'uk',
-        'china', 'germany', 'france', 'japan', 'canada', 'australia',
-        'additional', 'key', 'words', 'phrases', 'ccs', 'concepts',
-        'facebook', 'google', 'microsoft', 'ibm', 'amazon', 'nvidia'
-    }
-
-    academic_stopwords = {
-        'report', 'technical', 'preprint', 'survey', 'system', 'analysis', 'experience',
-        'introduction', 'abstract', 'proceedings', 'journal', 'conference', 'review',
-        'evaluation', 'framework', 'approach', 'model', 'models', 'systems', 'application',
-        'applications', 'architecture', 'architectures', 'performance', 'generation',
-        'retrieval', 'augmented', 'large', 'language', 'knowledge', 'intensive',
-        'task', 'tasks', 'learning', 'deep', 'networks', 'neural', 'efficient', 'robust',
-        'ieee', 'acm', 'arxiv', 'volume', 'issue', 'transactions', 'symposium', 'workshop'
-    }
-
-    authors = []
-    start = title_idx + 1 if title_idx is not None else 0
-    end = min(start + 25, len(lines))
-
-    # Regex cho tên người:
-    # - John Doe
-    # - J. Doe
-    # - A. A. Khan
-    # - Mary-Anne Smith
-    name_pattern = re.compile(
-        r'\b(?:[A-Z][a-z]+(?:-[A-Z][a-z]+)?|[A-Z](?:\.)?)'
-        r'(?:\s+(?:[A-Z][a-z]+(?:-[A-Z][a-z]+)?|[A-Z](?:\.)?))+'
-    )
-
-    all_names = []
-
-    for line in lines[start:end]:
-        raw = _strip_markup(line).strip()
-        if not raw:
-            continue
-
-        lower = raw.lower()
-        if any(k in lower for k in [
-            'abstract', 'keywords', 'index terms', 'introduction',
-            'references', 'acknowledgment', 'acknowledgements',
-            'footnote', 'additional key words'
-        ]):
-            break
-
-        raw_clean = re.sub(r'</?sup>', ' ', raw)
-        raw_clean = re.sub(r'</?sub>', ' ', raw_clean)
-        raw_clean = re.sub(r'\([^)]*\)', '', raw_clean)
-        raw_clean = re.sub(r'[\w\.-]+@[\w\.-]+', '', raw_clean)
-        raw_clean = re.sub(r'[^a-zA-Z,;\s\.\-]', '', raw_clean)
-        raw_clean = re.sub(r'\s+', ' ', raw_clean).strip()
-
-        raw_clean = normalize_all_caps_words(raw_clean)
-
-        names = name_pattern.findall(raw_clean)
-        if not names:
-            continue
-
-        current_line_names = []
-        for n in names:
-            n = re.sub(r'\s+', ' ', n).strip()
-            if len(n.split()) < 2:
-                continue
-            if is_bad_author_chunk(n, title, org_keywords, academic_stopwords):
-                continue
-            current_line_names.append(n)
-
-        if current_line_names:
-            all_names.extend(current_line_names)
-
-    if all_names:
-        seen = set()
-        unique_names = []
-        for n in all_names:
-            if n not in seen:
-                seen.add(n)
-                unique_names.append(n)
-        # authors = unique_names[:5]
-
-    # =========================
-    # FALLBACK AUTHORS
-    # =========================
-    if not authors:
-        search_start = title_idx + 1 if title_idx is not None else 0
-        candidate_names = []
-
-        for line in lines[search_start:min(search_start + 30, len(lines))]:
-            raw = _strip_markup(line).strip()
-            if not raw or '@' in raw:
-                continue
-
-            lower = raw.lower()
-            if any(k in lower for k in [
-                'abstract', 'keywords', 'introduction',
-                'references', 'additional key words'
-            ]):
-                break
-
-            raw_clean = re.sub(r'\([^)]*\)', '', raw)
-            raw_clean = re.sub(r'[\w\.-]+@[\w\.-]+', '', raw_clean)
-            parts = re.split(r'[;,]|\band\b', raw_clean)
-
-            for part in parts:
-                part = part.strip()
-                if not part:
-                    continue
-
-                part = re.sub(r'\s*[\d\*†‡]+$', '', part).strip()
-                if not part:
-                    continue
-
-                words = part.split()
-                if len(words) < 2:
-                    continue
-
-                cap_words = [w for w in words if w and w[0].isupper()]
-                if len(cap_words) < 2:
-                    continue
-
-                part_lower = part.lower()
-                part_words = [w for w in re.findall(r'[a-z]+', part_lower) if len(w) > 1]
-
-                if any(w in academic_stopwords for w in part_words):
-                    continue
-                if any(k in part_lower for k in org_keywords):
-                    continue
-
-                if title:
-                    title_words = set(re.findall(r'[a-z]+', title.lower()))
-                    if part_words and all(w in title_words for w in part_words):
-                        continue
-
-                candidate_names.append(part)
-
-        if candidate_names:
-            seen = set()
-            authors = [n for n in candidate_names if not (n in seen or seen.add(n))][:5]
-
     return {
         "title": title,
-        "authors": authors,
         "year": year,
         "venue": "arXiv",
     }
@@ -644,19 +437,3 @@ def read_paper_sections(markdown_path: str) -> dict:
     result = process_paper_sections(raw_sections, metadata, paper_type, markdown)
     print(f"[green]   📦 Extracted: {result['extracted_length']} chars (compression: {result['compression_ratio']})[/green]")
     return result
-
-@tool("Get Paper Full Text")
-def get_paper_full_text(markdown_path: str, max_chars: int = 5000) -> str:
-    """Đọc toàn bộ markdown của paper, làm sạch và cắt ngắn nếu quá dài."""
-    path = Path(markdown_path)
-    if not path.exists():
-        return f"Error: File not found: {markdown_path}"
-
-    try:
-        text = path.read_text(encoding='utf-8')
-        text = clean_text_for_llm(text)
-        if len(text) > max_chars:
-            text = text[:max_chars] + "\n\n[... TRUNCATED ...]"
-        return text
-    except Exception as e:
-        return f"Error reading file: {e}"

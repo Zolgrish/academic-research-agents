@@ -29,3 +29,5 @@
    Do instead: use `127.0.0.1` for Ollama.
 3. **[2026-12-24] A script that runs Marker without a main guard starts itself again**
    Do instead: put the code under `if __name__ == "__main__":`.
+4. **[2026-12-24] Git Bash `sed -i` turns CRLF source files into LF**
+   Do instead: edit with the Edit tool, or with Python opened with `newline=""`.

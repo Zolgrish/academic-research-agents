@@ -28,19 +28,6 @@ primary_llm = LLM(
     num_retries=0  
 )
 
-# LLM nhanh: Dùng cho Search
-fast_llm = LLM(
-    model=f"ollama/{OLLAMA_MODEL}",
-    base_url=OLLAMA_BASE,
-    temperature=0.1,
-    timeout=60,
-    keep_alive="10m",
-    num_ctx=8192,
-    top_p=0.9,
-    repeat_penalty=1.1,
-    num_retries=0  
-)
-
 # LLM sáng tạo: Dùng cho Synthesizer
 creative_llm = LLM(
     model="groq/openai/gpt-oss-120b",
@@ -63,8 +50,6 @@ backup_llm = (
 )
 
 def get_llm(tier: str = "primary") -> LLM:
-    if tier == "fast":
-        return fast_llm
     if tier == "backup":
         return backup_llm
     if tier == "creative":

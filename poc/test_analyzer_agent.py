@@ -72,7 +72,7 @@ def main():
 
     try:
         metadata = extract_metadata(Path(markdown_path).read_text(encoding="utf-8"), filename=Path(markdown_path).name)
-        metadata["authors"] = metadata["authors"] or ["Unknown Author"]
+        metadata["authors"] = ["Unknown Author"]
         analysis = PaperAnalysis.model_validate(
             analyze_with_retry(markdown_path, "Retrieval-Augmented Generation", metadata)
         )

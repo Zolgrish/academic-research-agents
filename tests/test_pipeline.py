@@ -1,0 +1,461 @@
+"""Chạy: python -m unittest discover tests   (không gọi LLM, mạng hay DB thật)"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.update(OTEL_SDK_DISABLED="true", CREWAI_DISABLE_TELEMETRY="true", ANONYMIZED_TELEMETRY="False")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import arxiv
+import chromadb
+import httpx
+from chromadb.api.types import EmbeddingFunction
+from streamlit.testing.v1 import AppTest
+
+import crewai.events.listeners.tracing.utils as crewai_tracing
+
+import src.graph.nodes as nodes
+from src.agents.analyzer_agent import create_analyzer_agent
+import src.graph.workflow as workflow
+import src.tools.duckduckgo_tool as search_tool
+import src.tools.paper_reader_tool as reader
+import src.tools.pdf_parser_tool as pdf_tool
+import src.utils.knowledge_base as kb
+
+
+def fake_crew(answer, prompts=None):
+    """Thay crewai.Crew: trả về `answer` (hoặc raise nếu là Exception)."""
+    class FakeCrew:
+        def __init__(self, tasks, **_):
+            if prompts is not None:
+                prompts.append(tasks[0].description)
+
+        def kickoff(self):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+    return FakeCrew
+
+
+def analysis_json(**overrides):
+    data = {
+        "paper_type": "research",
+        "metadata": {"title": "Wrong", "authors": ["P. Lewis"], "year": 2020, "venue": "NeurIPS"},
+        "research_problem": {"problem_statement": "Dense retrieval is slow on large corpora.", "motivation": "Latency matters."},
+        "methodology": {"core_method": "Token graph", "key_components": ["graph"], "technical_details": "Builds a graph."},
+        "experimental_setup": {"datasets": [], "baselines": [], "evaluation_metrics": []},
+        "key_findings": {"main_results": "Twice as fast.", "conclusions": "Graphs help."},
+        "critical_analysis": {"strengths": ["fast"], "limitations": ["small"], "potential_applications": ["search"]},
+        "relevance_score": 3, "novelty_score": 6,
+        "one_sentence_summary": "A token graph for retrieval.", "citation_key": "lewis2020rag",
+    }
+    data.update(overrides)
+    return json.dumps(data)
+
+
+class SearchTest(unittest.TestCase):
+    def search(self, answer, results, found=None):
+        class SearchCrew(fake_crew(answer)):
+            def kickoff(self):
+                nodes.search_agent.tools_results.append({"result": found or answer})
+                return super().kickoff()
+        nodes.search_agent.tools_results = [{"result": "https://arxiv.org/abs/1111.11111 from an earlier topic"}]
+        with patch.object(nodes, "Crew", SearchCrew), patch.object(arxiv.Client, "results", results), \
+                patch.object(search_tool, "_search", side_effect=search_tool.DDGSException("no network in test")):
+            return nodes.search_node({"topic": "rag"})
+
+    def arxiv_down(self, _client=None, _search=None):
+        raise arxiv.HTTPError("https://export.arxiv.org", 3, 503)
+
+    def test_only_papers_the_search_tool_returned(self):
+        found = str([{"url": "https://arxiv.org/html/2507.18910v1"}, {"url": "https://arxiv.org/abs/2407.13193"},
+                     {"url": "https://arxiv.org/pdf/2005.11401"}, {"url": "https://arxiv.org/abs/2312.10997"}])
+        out = self.search("arxiv.org/pdf/2308.05672v1.pdf arxiv.org/abs/2407.13193", self.arxiv_down, found)
+        # Bỏ ID model bịa (2308.05672), giữ lựa chọn của model lên đầu, bù cho đủ 3 bằng kết quả tìm kiếm
+        self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2407.13193", "2507.18910", "2005.11401"])
+
+    def test_id_at_end_of_sentence_is_not_a_second_paper(self):
+        papers = nodes.extract_arxiv_papers("https://arxiv.org/abs/2005.11401. https://arxiv.org/pdf/2005.11401v4")
+        self.assertEqual([p["url"] for p in papers], ["https://arxiv.org/pdf/2005.11401.pdf"])
+
+    def test_topic_is_searched_directly_when_the_agent_finds_too_little(self):
+        with patch.object(nodes, "ddg_scholar_search", SimpleNamespace(run=lambda query: [{"url": f"arxiv.org/abs/2407.1319{len(query)}"}])):
+            out = self.search("arxiv.org/abs/2308.05672", self.arxiv_down, found="[{'error': 'No results found.'}]")
+        self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2407.13193"])
+
+    def test_scholar_search_retries_until_it_gets_arxiv_links(self):
+        replies = [search_tool.DDGSException("No results found."), [{"url": "https://example.com"}], [{"url": "https://arxiv.org/abs/2407.13193"}]]
+        with patch.object(search_tool, "_search", side_effect=replies) as search:
+            found = search_tool.ddg_scholar_search.run(query="rag", max_results=3)
+        self.assertEqual(found, replies[2])
+        self.assertEqual([c.args for c in search.call_args_list], [("rag site:arxiv.org", 10)] * 3)
+
+    def test_arxiv_call_has_a_timeout(self):
+        with patch("requests.Session.get", side_effect=OSError("stop")) as get, patch("time.sleep"):
+            self.assertRaises(OSError, nodes.fetch_arxiv_metadata, ["2407.13193"])
+        self.assertLessEqual(get.call_args.kwargs["timeout"], 30)
+
+    def test_metadata_comes_from_arxiv_and_unknown_ids_are_dropped(self):
+        def results(_client, search):
+            self.assertEqual(search.id_list, ["2509.20324", "9912.99999"])
+            return iter([SimpleNamespace(
+                get_short_id=lambda: "2509.20324v2", title="RAG Security", published=datetime(2025, 9, 1),
+                authors=[SimpleNamespace(name="Susan Zhang")], journal_ref=None)])
+        out = self.search("arxiv.org/abs/2509.20324 arxiv.org/abs/9912.99999", results)
+        self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2509.20324"])
+        self.assertEqual(out["search_results"][0]["metadata"],
+                         {"title": "RAG Security", "authors": ["Susan Zhang"], "year": 2025, "venue": "arXiv"})
+
+    def test_arxiv_api_down_keeps_the_papers(self):
+        out = self.search("arxiv.org/abs/2509.20324", self.arxiv_down)
+        self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2509.20324"])
+
+    def test_empty_arxiv_reply_keeps_the_papers(self):
+        out = self.search("arxiv.org/abs/2509.20324", lambda _client, _search: iter([]))
+        self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2509.20324"])
+
+    def test_crewai_never_asks_a_question_in_the_terminal(self):
+        # input() bị treo của CrewAI làm bước import Marker sau đó treo theo (Windows)
+        with patch.object(crewai_tracing, "is_first_execution", return_value=True), \
+                patch.object(crewai_tracing, "has_user_declined_tracing", return_value=False), \
+                patch("builtins.input", side_effect=AssertionError("asked")):
+            self.assertFalse(crewai_tracing.should_auto_collect_first_time_traces())
+            self.assertFalse(crewai_tracing.prompt_user_for_trace_viewing(timeout_seconds=1))
+
+
+class DownloadTest(unittest.TestCase):
+    def test_interrupted_download_is_retried_next_time(self):
+        def body(ok):
+            yield b"%PDF-1.7 "
+            self.assertEqual(list(Path(tmp).glob("*.pdf")), [])  # bị tắt ngang ở đây cũng không để lại .pdf dở
+            if not ok:
+                raise httpx.ReadTimeout("cut")
+            yield b"rest"
+        attempts = iter([False, True])
+        transport = httpx.MockTransport(lambda _req: httpx.Response(200, content=body(next(attempts))))
+        real_client = httpx.Client
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(pdf_tool, "PAPERS_DIR", Path(tmp)), \
+                patch.object(pdf_tool.httpx, "Client", lambda **kw: real_client(transport=transport, **kw)):
+            first = pdf_tool.download_pdf_tool.run(url="https://arxiv.org/pdf/1.pdf")
+            self.assertIn("Error", first)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            second = pdf_tool.download_pdf_tool.run(url="https://arxiv.org/pdf/1.pdf")
+            self.assertEqual(Path(second).read_bytes(), b"%PDF-1.7 rest")
+
+
+class ParseTest(unittest.TestCase):
+    def test_marker_is_loaded_once_and_freed_before_ollama_runs(self):
+        events = []
+
+        class Converter:
+            def __init__(self, config, artifact_dict):
+                pass
+
+            def __call__(self, path):
+                events.append(Path(path).stem)
+                return path
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pdf_tool, "MARKDOWN_DIR", Path(tmp)), \
+                patch("marker.models.create_model_dict", lambda: events.append("load") or {}), \
+                patch("marker.converters.pdf.PdfConverter", Converter), \
+                patch("marker.output.text_from_rendered", lambda r: ("some words " * 200, "", {})), \
+                patch("torch.cuda.empty_cache", lambda: events.append("free")), \
+                patch.object(nodes, "release_ollama_vram", lambda: events.append("ollama out")):
+            pdfs = {n: Path(tmp) / f"{n}.pdf" for n in ("a", "b")}
+            for pdf in pdfs.values():
+                pdf.write_bytes(b"%PDF")
+            state = {"search_results": [{"url": n} for n in pdfs]}
+            with patch.object(nodes, "download_pdf_tool", SimpleNamespace(run=lambda url: str(pdfs[url]))):
+                self.assertEqual(len(nodes.parse_node(state)["markdown_paths"]), 2)
+                self.assertEqual(events, ["ollama out", "load", "a", "b", "free"])
+                # Đã có markdown: không đuổi Ollama khỏi GPU, không nạp Marker
+                self.assertEqual(len(nodes.parse_node(state)["markdown_paths"]), 2)
+                self.assertEqual(events, ["ollama out", "load", "a", "b", "free"])
+
+
+    def test_scanned_pdf_is_parsed_again_with_ocr(self):
+        class Converter:
+            def __init__(self, config, artifact_dict):
+                self.text = "{0}------\n\n" if config.get("disable_ocr") else "scanned words " * 200
+
+            def __call__(self, _path):
+                return self.text
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pdf_tool, "MARKDOWN_DIR", Path(tmp)), \
+                patch("marker.models.create_model_dict", dict), patch("marker.converters.pdf.PdfConverter", Converter), \
+                patch("marker.output.text_from_rendered", lambda text: (text, "", {})):
+            (Path(tmp) / "scan.pdf").write_bytes(b"%PDF")
+            md_path = pdf_tool.parse_pdf_tool.run(pdf_path=str(Path(tmp) / "scan.pdf"))
+            self.assertIn("scanned words", Path(md_path).read_text(encoding="utf-8"))
+        pdf_tool.release_marker_vram()
+
+
+class SectionTest(unittest.TestCase):
+    def test_numbered_and_bold_headings_are_standard_sections(self):
+        body = "Some sentence with content here. " * 20
+        cases = {
+            "Introduction": "introduction", "1 Introduction": "introduction", "1. Introduction": "introduction",
+            "**1 Introduction**": "introduction", "I. INTRODUCTION": "introduction", "**IV. Results**": "results",
+            "Conclusion": "conclusion", "Limitations": "discussion", "3.2. Experimental Setup": "experiments",
+        }
+        for heading, expected in cases.items():
+            with self.subTest(heading):
+                out = reader.process_paper_sections({heading: body, "Other": body}, {}, "research", body)
+                self.assertIn(expected, out["sections"])
+
+
+class AnalyzeTest(unittest.TestCase):
+    META = {"title": "Token Graphs", "authors": ["Susan Zhang", "Vincent Küttler"], "year": 2026, "venue": "arXiv"}
+
+    def analyze(self, answer, text="Token Graphs. We evaluate on HotPotQA with BM25 and research data.", metadata=META, prompts=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            md = Path(tmp) / "2606.30093_ab.md"
+            md.write_text(text + "\n\n" + "Filler sentence without any name. " * 10, encoding="utf-8")
+            saved = []
+            with patch.object(nodes, "Crew", fake_crew(answer, prompts)), patch.object(nodes.time, "sleep"), \
+                    patch.object(nodes, "release_ollama_vram"), patch.object(nodes, "save_paper_to_db", saved.append):
+                out = nodes.analyze_node({
+                    "topic": "quantum chemistry", "markdown_paths": [str(md)],
+                    "search_results": [{"arxiv_id": "2606.30093", "metadata": metadata}],
+                })
+        self.assertEqual(out["analyses"], saved)
+        return out
+
+    def test_arxiv_metadata_replaces_llm_metadata(self):
+        a = self.analyze(analysis_json())["analyses"][0]
+        self.assertEqual(a["metadata"], self.META)
+        self.assertEqual(a["citation_key"], "zhang2026")
+        self.assertEqual(a["arxiv_id"], "2606.30093")
+
+    def test_without_arxiv_metadata_llm_authors_are_not_trusted(self):
+        text = "# Token Graphs for Fast Retrieval\n\nShi Qiuc, Hong Kong\n\n## Abstract\nText."
+        a = self.analyze(analysis_json(), text=text, metadata=None)["analyses"][0]
+        self.assertEqual(a["metadata"], {"title": "Token Graphs for Fast Retrieval", "authors": ["Unknown Author"], "year": 2026, "venue": "arXiv"})
+
+    def test_topic_comes_after_the_paper_text(self):
+        # Vòng lặp tool của CrewAI chèn "ignore all previous instructions" sau khi đọc paper,
+        # khi đó survey về RAG vẫn được 9/10 cho chủ đề san hô.
+        prompts = []
+        self.analyze(analysis_json(), prompts=prompts)
+        self.assertLess(prompts[0].index("We evaluate on HotPotQA with BM25"), prompts[0].index("quantum chemistry"))
+        self.assertEqual(create_analyzer_agent().tools, [])
+
+    def test_names_missing_from_the_paper_are_dropped(self):
+        setup = {"datasets": ["WikiSQL", "HotpotQA (distractor)"], "baselines": ["DPR", "BM25"], "evaluation_metrics": ["Exact Match (EM)"]}
+        a = self.analyze(analysis_json(experimental_setup=setup))["analyses"][0]
+        self.assertEqual(a["experimental_setup"], {"datasets": ["HotpotQA (distractor)"], "baselines": ["BM25"], "evaluation_metrics": []})
+
+    def test_name_matching(self):
+        paper = nodes._normalize_name("Table 1: Recall, R@5 and Exact Match on dataset 1 of HotPotQA and open research data. MS MARCO.")
+        for name, expected in {
+            "HotpotQA": True, "MS-MARCO dataset": True, "Exact Match (EM)": True, "Recall@10": True, "R@5": True, "HotpotQA dataset": True,
+            "dataset 1": False, "baseline 1": False, "P@1": False, "TriviaQA (open)": False, "ARC": False, "Baseline": False,
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(nodes._is_mentioned(name, paper), expected)
+
+    def test_names_given_as_one_string_are_split(self):
+        setup = {"datasets": "HotpotQA, WikiSQL", "baselines": "BM25 baseline", "evaluation_metrics": []}
+        a = self.analyze(analysis_json(experimental_setup=setup))["analyses"][0]
+        self.assertEqual(a["experimental_setup"], {"datasets": ["HotpotQA"], "baselines": ["BM25 baseline"], "evaluation_metrics": []})
+
+    def test_a_sentence_given_instead_of_a_list_stays_whole(self):
+        critical = {"strengths": ["fast"], "limitations": "Small, English-only data.", "potential_applications": None}
+        a = self.analyze(analysis_json(critical_analysis=critical))["analyses"][0]
+        self.assertEqual(a["critical_analysis"], {"strengths": ["fast"], "limitations": ["Small, English-only data."], "potential_applications": ["N/A"]})
+
+    def test_survey_metrics_ignore_case(self):
+        text = "We report accuracy, nDCG and BERTScore. The relevance of this topic grows."
+        a = self.analyze(analysis_json(paper_type="survey"), text=text)["analyses"][0]
+        self.assertEqual(a["experimental_setup"]["evaluation_metrics"], ["Accuracy", "NDCG", "BERTScore"])
+
+    def test_long_answers_fit_the_schema(self):
+        a = self.analyze(analysis_json(methodology={"core_method": "x" * 300}, one_sentence_summary="word " * 100))["analyses"][0]
+        self.assertLessEqual(len(a["methodology"]["core_method"]), 200)
+        self.assertLessEqual(len(a["one_sentence_summary"]), 300)
+
+    def test_survey_benchmarks_match_whole_names_only(self):
+        text = "Our research covers programs of high quality. We discuss SQuAD."
+        a = self.analyze(analysis_json(paper_type="survey"), text=text)["analyses"][0]
+        self.assertEqual(a["experimental_setup"]["datasets"], ["SQuAD"])
+
+    def test_survey_without_benchmarks_stays_empty(self):
+        a = self.analyze(analysis_json(paper_type="survey"), text="Nothing here.")["analyses"][0]
+        self.assertEqual(a["experimental_setup"]["datasets"], [])
+
+    def test_missing_fields_are_marked_na(self):
+        answer = analysis_json(research_problem={"problem_statement": "Slow."}, critical_analysis=None, relevance_score=None, one_sentence_summary=None)
+        a = self.analyze(answer)["analyses"][0]
+        self.assertEqual(a["research_problem"], {"problem_statement": "Slow.", "motivation": "N/A"})
+        self.assertEqual(a["critical_analysis"]["limitations"], ["N/A"])
+        self.assertEqual(a["one_sentence_summary"], "N/A")
+        self.assertIsNone(a["relevance_score"])
+
+    def test_answer_without_content_is_a_failure(self):
+        self.assertEqual(self.analyze('{"paper_type": "research"}')["status"], "analyze_failed")
+
+
+class KnowledgeBaseTest(unittest.TestCase):
+    def test_same_citation_key_different_papers_are_both_saved(self):
+        class Embed(EmbeddingFunction):
+            def __init__(self): pass
+            def __call__(self, input): return [[1.0, float(len(t))] for t in input]
+        collection = chromadb.EphemeralClient().get_or_create_collection("test", embedding_function=Embed())
+        with patch.object(kb, "get_chroma_collection", lambda: collection):
+            for arxiv_id in ("2401.00001", "2401.00002", "2401.00002"):
+                kb.save_paper_to_db({"arxiv_id": arxiv_id, "citation_key": "wang2024", "metadata": {"title": arxiv_id}})
+        self.assertEqual(sorted(m["title"] for m in collection.get()["metadatas"]), ["2401.00001", "2401.00002"])
+
+
+class CritiqueTest(unittest.TestCase):
+    def critique(self, answer, retry_count=0):
+        state = {"analyses": [], "literature_review": "draft", "retry_count": retry_count}
+        with patch.object(nodes, "Crew", fake_crew(answer)):
+            out = nodes.critique_node(state)
+        return out["critique_result"], workflow.check_critique_status({**state, **out})
+
+    def test_unusable_critic_is_unverified_not_approved(self):
+        for answer in ("The review invents results.", '{"score": 2, "feedback": "bad"}', RuntimeError("ollama down")):
+            with self.subTest(answer):
+                result, route = self.critique(answer)
+                self.assertIsNone(result["is_valid"])
+                self.assertNotEqual(result["score"], 10)
+                self.assertEqual(route, "end")
+
+    def test_rejection_is_revised_until_rounds_run_out(self):
+        bad = '{"is_valid": false, "score": 3, "feedback": "wrong"}'
+        self.assertEqual([self.critique(bad, n)[1] for n in range(nodes.MAX_REVISIONS + 1)], ["revise", "revise", "end"])
+
+    def test_approval_ends(self):
+        result, route = self.critique('{"is_valid": true, "score": 9, "feedback": "No issues found"}')
+        self.assertTrue(result["is_valid"])
+        self.assertEqual(route, "end")
+
+
+class ReviewTest(unittest.TestCase):
+    ANALYSES = [
+        {"arxiv_id": "2606.30093", "metadata": {"title": "Token Graphs", "authors": ["Susan Zhang", "A B", "C D", "E F"], "year": 2026}},
+        {"arxiv_id": "2407.13193", "metadata": {"title": "RAG Survey", "authors": ["Wei Li"], "year": 2024}},
+    ]
+    REFS = "## References\n\n[1] Susan Zhang, A B, C D, et al. Token Graphs. 2026. arXiv:2606.30093.\n\n[2] Wei Li. RAG Survey. 2024. arXiv:2407.13193.\n"
+
+    def run_nodes(self, *answers):
+        """synthesize rồi revise, trả về state và các file báo cáo."""
+        state = {"topic": "Đồ thị: RAG?", "analyses": self.ANALYSES, "critique_result": {"feedback": "fix"}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nodes, "REPORTS_DIR", Path(tmp)), patch.object(nodes.time, "sleep"):
+            for node, answer in zip((nodes.synthesize_node, nodes.revise_node), answers):
+                with patch.object(nodes, "Crew", fake_crew(answer)):
+                    state.update(node(state))
+            return state, {f.name: f.read_text(encoding="utf-8") for f in Path(tmp).iterdir()}
+
+    def test_references_are_written_from_the_metadata(self):
+        for tail in ("## References\n[1] P. Lewis. Wrong. 2020.\n- [2]", "**References**\n1. P. Lewis", ""):
+            with self.subTest(tail):
+                state, _ = self.run_nodes(f"# Review\nAs [1] shows.\n\n{tail}", f"# Revised\n\n{tail}")
+                self.assertEqual(state["literature_review"], f"# Revised\n\n{self.REFS}")
+
+    def test_revision_updates_the_report_of_the_same_run(self):
+        state, files = self.run_nodes("# Draft", "# Revised")
+        self.assertEqual(list(files.values()), [state["literature_review"]])
+        self.assertIn("# Revised", state["literature_review"])
+
+    def test_each_run_keeps_its_own_report(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nodes, "REPORTS_DIR", Path(tmp)), \
+                patch.object(nodes, "Crew", fake_crew("# Review")):
+            paths = []
+            for topic in ("a", "a", "Đồ thị: RAG?"):
+                paths.append(nodes.synthesize_node({"topic": topic, "analyses": self.ANALYSES})["report_path"])
+                time.sleep(0.05)  # đồng hồ Windows có bước tới 16 ms
+            self.assertEqual(len(set(paths)), 3)
+            self.assertTrue(all(Path(p).exists() for p in paths))
+
+    def test_failed_revision_keeps_the_draft(self):
+        state, files = self.run_nodes("# Draft", RuntimeError("groq down"))
+        self.assertEqual(state["status"], "revision_failed")
+        self.assertIn("# Draft", state["literature_review"])
+        self.assertEqual(list(files.values()), [state["literature_review"]])
+
+    def test_failed_synthesis_is_reported(self):
+        state, files = self.run_nodes(RuntimeError("groq down"))
+        self.assertEqual(state["status"], "fallback")
+        self.assertIn("groq down", state["error_message"])
+        self.assertIn("Token Graphs", state["literature_review"])
+        self.assertEqual(len(files), 1)
+
+
+class SettingsTest(unittest.TestCase):
+    def test_ollama_address_and_model_come_from_the_env(self):
+        code = ("import httpx, src.utils.knowledge_base as kb, src.graph.nodes as n; calls = [];"
+                "httpx.post = lambda url, json, **k: calls.append((url, json['model'])); n.time.sleep = lambda s: None;"
+                "kb.OllamaEmbeddingFunction = lambda url, **k: calls.append(url);"
+                "kb.chromadb.PersistentClient = lambda **k: SimpleNamespace(get_or_create_collection=lambda **k: None);"
+                "n.release_ollama_vram(); kb.get_chroma_collection(); sys.stderr.write(repr(calls))")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = subprocess.run(
+                [sys.executable, "-W", "ignore", "-c", "import sys, dotenv; from types import SimpleNamespace; dotenv.load_dotenv = lambda **k: None;" + code],
+                cwd=tmp, capture_output=True, text=True, encoding="utf-8",
+                env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8", "OLLAMA_BASE_URL": "http://gpu-box:9999", "OLLAMA_MODEL": "tiny"})
+        self.assertIn("[('http://gpu-box:9999/api/generate', 'tiny'), 'http://gpu-box:9999/api/embeddings']", out.stderr)
+
+
+class AppTestCase(unittest.TestCase):
+    def run_app(self, *tail):
+        chunks = [{"synthesize": {"literature_review": "MY REVIEW", "status": "completed"}}, *tail]
+        graph = SimpleNamespace(stream=lambda *_a, **_k: iter(chunks))
+        with patch.object(workflow, "research_graph", graph), \
+                patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")):
+            app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+            app.chat_input[0].set_value("rag").run()
+        self.assertFalse(app.exception)
+        text = "\n".join(m.value for m in app.markdown)
+        return app, text, "\n".join(w.value for w in app.main.warning)
+
+    def critique(self, is_valid, score, feedback):
+        return {"critique": {"critique_result": {"is_valid": is_valid, "score": score, "feedback": feedback}, "status": "completed"}}
+
+    def test_failed_revision_still_shows_the_review(self):
+        app, text, warning = self.run_app(
+            self.critique(False, 4, "fix [2]"),
+            {"revise": {"literature_review": "MY REVIEW", "status": "revision_failed", "error_message": "groq down"}})
+        self.assertIn("MY REVIEW", text)
+        self.assertIn("fix [2]", warning)
+        self.assertEqual(app.session_state.messages[-1]["literature_review"], "MY REVIEW")
+
+    def test_rejected_review_shows_the_feedback(self):
+        _, text, warning = self.run_app(self.critique(False, 3, "claim X is invented"))
+        self.assertIn("MY REVIEW", text)
+        self.assertIn("claim X is invented", warning)
+
+    def test_unverified_review_is_flagged(self):
+        _, text, warning = self.run_app(self.critique(None, None, "ollama down"))
+        self.assertIn("MY REVIEW", text)
+        self.assertIn("chưa được kiểm chứng", warning)
+
+    def test_deleting_the_knowledge_base_needs_confirmation(self):
+        with patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")), \
+                patch.object(kb, "reset_knowledge_base", return_value=(False, "test")) as reset:
+            app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+            popover, = app.sidebar.get("popover")
+            button, = popover.button
+            self.assertIn("Không khôi phục được", popover.warning[0].value)
+            reset.assert_not_called()
+            button.click().run()
+            reset.assert_called_once()
+        self.assertFalse(app.exception)
+
+    def test_approved_review_has_no_warning(self):
+        _, text, warning = self.run_app(self.critique(True, 9, "No issues found"))
+        self.assertIn("MY REVIEW", text)
+        self.assertEqual(warning, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

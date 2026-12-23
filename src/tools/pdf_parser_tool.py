@@ -1,4 +1,7 @@
+import gc
 import hashlib
+import re
+from functools import lru_cache
 import httpx
 from pathlib import Path
 from crewai.tools import tool
@@ -35,20 +38,44 @@ def download_pdf_tool(url: str) -> str:
         print(f"[yellow]📦 PDF already exists: {pdf_path.name}[/yellow]")
         return str(pdf_path)
         
+    # Tải vào file .part rồi mới đổi tên, để file tải dở không bị coi là đã có sẵn
+    part_path = pdf_path.with_suffix(".part")
     try:
         print(f"[cyan]⬇️ Downloading: {url}[/cyan]")
         headers = {"User-Agent": "Mozilla/5.0 (ScholarBot/1.0)"}
         with httpx.Client(timeout=60, follow_redirects=True) as client:
             with client.stream("GET", url, headers=headers) as resp:
                 resp.raise_for_status()
-                with open(pdf_path, "wb") as f:
+                with open(part_path, "wb") as f:
                     for chunk in resp.iter_bytes(chunk_size=8192):
                         f.write(chunk)
+        part_path.replace(pdf_path)
         print(f"[green]✅ Downloaded: {pdf_path.name} ({pdf_path.stat().st_size / 1024:.1f} KB)[/green]")
         return str(pdf_path)
     except Exception as e:
+        part_path.unlink(missing_ok=True)
         print(f"[red]❌ Download failed: {e}[/red]")
         return f"Error downloading PDF: {str(e)}"
+
+def markdown_path_for(pdf_path: str) -> Path:
+    return MARKDOWN_DIR / f"{Path(pdf_path).stem}.md"
+
+
+@lru_cache(maxsize=1)
+def _marker_models() -> dict:
+    """Nạp model Marker một lần cho nhiều PDF. Xong việc phải gọi release_marker_vram()."""
+    from marker.models import create_model_dict
+    return create_model_dict()
+
+
+def release_marker_vram() -> None:
+    """Trả VRAM lại cho Ollama; nếu không, model 14B chỉ nằm một nửa trên GPU và chạy chậm."""
+    if _marker_models.cache_info().currsize:
+        import torch
+        _marker_models.cache_clear()
+        gc.collect()
+        torch.cuda.empty_cache()
+
 
 @tool("Parse PDF to Markdown")
 def parse_pdf_tool(pdf_path: str) -> str:
@@ -64,8 +91,7 @@ def parse_pdf_tool(pdf_path: str) -> str:
     if not path.exists():
         return f"Error: File not found at {pdf_path}"
         
-    md_filename = path.stem + ".md"
-    md_path = MARKDOWN_DIR / md_filename
+    md_path = markdown_path_for(pdf_path)
     
     if md_path.exists():
         print(f"[yellow]📦 Markdown already exists: {md_path.name}[/yellow]")
@@ -77,20 +103,24 @@ def parse_pdf_tool(pdf_path: str) -> str:
     try:
         print("[cyan]🚀 Attempting to parse with Marker (GPU)...[/cyan]")
         from marker.converters.pdf import PdfConverter
-        from marker.models import create_model_dict
         from marker.config.parser import ConfigParser
         from marker.output import text_from_rendered
         
-        config = {"output_format": "markdown", "paginate_output": True}
-        config_parser = ConfigParser(config)
-        
-        artifacts = create_model_dict()
-        converter = PdfConverter(
-            config=config_parser.generate_config_dict(),
-            artifact_dict=artifacts,
-        )
-        rendered = converter(str(path))
-        md_text, _, _ = text_from_rendered(rendered)
+        # PDF arXiv có sẵn lớp chữ, OCR lại chậm gấp 4-5 lần. Chỉ OCR khi gần như không có chữ (PDF scan).
+        for disable_ocr in (True, False):
+            config = {
+                "output_format": "markdown",
+                "paginate_output": True,
+                "disable_ocr": disable_ocr,
+                "pdftext_workers": 1,  # mặc định mở tiến trình con, trên Windows mỗi tiến trình chạy lại app.py
+            }
+            converter = PdfConverter(
+                config=ConfigParser(config).generate_config_dict(),
+                artifact_dict=_marker_models(),
+            )
+            md_text, _, _ = text_from_rendered(converter(str(path)))
+            if len(re.findall(r"[^\W\d_]{3,}", md_text)) > 100:
+                break
         print("[bold green]✅ Marker parsing successful![/bold green]")
     except Exception as e:
         print(f"[yellow]⚠️ Marker failed ({type(e).__name__}). Falling back to PyMuPDF4LLM...[/yellow]")

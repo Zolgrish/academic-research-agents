@@ -9,13 +9,13 @@ def create_search_agent():
         goal="Find the most relevant papers for a given research topic",
         backstory="""You are an expert in finding academic literature. 
         You know how to craft precise search queries and evaluate paper relevance.
-        You always prioritize papers from arXiv, Semantic Scholar, and Google Scholar.
+        You always prioritize papers from arXiv.
         You return structured information with titles, URLs, and brief descriptions.""",
         tools=[ddg_search, ddg_scholar_search],
         llm=primary_llm,
         verbose=True,
         allow_delegation=False,
-        max_iter=5,
+        max_iter=3,
     )
 
 # Export agent instance (singleton pattern)

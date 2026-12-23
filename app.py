@@ -8,8 +8,23 @@ import json
 # Thêm path để import các module
 sys.path.append(os.path.abspath(os.path.dirname(__file__)))
 
-from src.graph.workflow import research_graph
+from src.graph.workflow import research_graph, MAX_REVISIONS
+from src.utils.llm_config import OLLAMA_MODEL
 from src.utils.knowledge_base import rag_query, search_knowledge_base, get_chroma_collection
+
+
+def review_warning(state: dict) -> str:
+    """Lý do chưa nên tin hẳn bài review; rỗng nếu Critic đã duyệt."""
+    critique = state.get("critique_result") or {}
+    if state.get("status") == "revision_failed":
+        reason = f"Không sửa được bài theo góp ý của Critic ({state.get('error_message')}). Đây là bản trước khi sửa."
+    elif critique.get("is_valid") is None:
+        reason = "Bài viết chưa được kiểm chứng."
+    elif not critique["is_valid"]:
+        reason = f"Critic vẫn chưa duyệt bài sau {MAX_REVISIONS} lần sửa (điểm {critique.get('score') or 'N/A'}/10)."
+    else:
+        return ""
+    return f"⚠️ {reason}\n\n**Góp ý của Critic:** {critique.get('feedback') or 'Không có'}"
 
 # ============================================================================
 # CẤU HÌNH TRANG
@@ -122,8 +137,8 @@ with st.sidebar:
     
     # Tech stack info
     st.subheader("🛠️ Tech Stack")
-    st.info("""
-    - **LLM**: Qwen2.5 14B (Ollama)
+    st.info(f"""
+    - **LLM**: {OLLAMA_MODEL} (Ollama)
     - **Orchestration**: LangGraph
     - **Agents**: CrewAI
     - **Vector DB**: ChromaDB
@@ -149,7 +164,10 @@ with st.sidebar:
     
     # Clear database button
     st.markdown("---")
-    if st.button("🗑️ Xóa Knowledge Base", use_container_width=True, type="secondary"):
+    with st.popover("🗑️ Xóa Knowledge Base", use_container_width=True):
+        st.warning("Toàn bộ paper đã lưu sẽ bị xóa vĩnh viễn. Không khôi phục được.")
+        delete_confirmed = st.button("Xóa vĩnh viễn", type="primary", use_container_width=True)
+    if delete_confirmed:
         from src.utils.knowledge_base import reset_knowledge_base
         
         with st.spinner("Đang dọn dẹp database..."):
@@ -197,6 +215,8 @@ if "💬 Chat với Research Assistant" in mode:
     for idx, message in enumerate(st.session_state.messages):
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
+            if message.get("warning"):
+                st.warning(message["warning"])
             if "files" in message:
                 for file_path in message["files"]:
                     st.markdown(f"📄 `{file_path}`")
@@ -248,7 +268,14 @@ if "💬 Chat với Research Assistant" in mode:
                     # Stream pipeline execution
                     with log_container:
                         step = 0
-                        total_steps = 5  # search, parse, analyze, synthesize, critique
+                        # Base pipeline có 5 node. Mỗi revision thêm 1 revise + 1 critique.
+                        total_steps = 5 + (MAX_REVISIONS * 2)
+                        failure_statuses = {
+                            "search_failed",
+                            "parse_failed",
+                            "analyze_failed",
+                            "revision_failed",
+                        }
                         
                         for chunk in research_graph.stream(initial_state, stream_mode="updates"):
                             node_name = list(chunk.keys())[0]
@@ -281,14 +308,23 @@ if "💬 Chat với Research Assistant" in mode:
                             elif node_name == "synthesize":
                                 status_text.markdown(f"<span class='status-running'>📝 Đang viết Literature Review...</span>", unsafe_allow_html=True)
                                 st.success(f"✅ **Synthesizer Agent**: Đã hoàn thành bản nháp")
+
+                            elif node_name == "revise":
+                                revision_no = initial_state.get("retry_count", 0)
+                                if node_data.get("status") != "revision_failed":
+                                    status_text.markdown(f"<span class='status-running'>✏️ Đang sửa Literature Review theo phản biện...</span>", unsafe_allow_html=True)
+                                    st.success(f"✅ **Revision Node**: Đã hoàn thành revision #{revision_no}")
                             
                             elif node_name == "critique":
-                                score = node_data.get('critique_result', {}).get('score', 'N/A')
+                                critique = node_data.get('critique_result') or {}
                                 status_text.markdown(f"<span class='status-running'>🔍 Đang phản biện...</span>", unsafe_allow_html=True)
-                                st.success(f"✅ **Critic Agent**: Chấm điểm {score}/10")
+                                if critique.get("is_valid"):
+                                    st.success(f"✅ **Critic Agent**: Duyệt, chấm {critique.get('score') or 'N/A'}/10")
+                                else:
+                                    st.info(f"🧐 **Critic Agent**: Chưa duyệt, chấm {critique.get('score') or 'N/A'}/10")
                             
                             # Check for errors
-                            if initial_state.get("status") in ["search_failed", "parse_failed", "analyze_failed"]:
+                            if initial_state.get("status") in failure_statuses:
                                 status_text.markdown(f"<span class='status-error'>❌ Lỗi tại {node_name}</span>", unsafe_allow_html=True)
                                 st.error(f"❌ Lỗi: {initial_state.get('error_message', 'Unknown error')}")
                                 progress_bar.empty()
@@ -297,11 +333,14 @@ if "💬 Chat với Research Assistant" in mode:
                     
                     # Final result
                     if initial_state.get("literature_review"):
+                        warning = review_warning(initial_state)
                         status_text.markdown(f"<span class='status-success'>✅ Hoàn thành!</span>", unsafe_allow_html=True)
                         progress_bar.progress(1.0)
                         
                         # Display summary
                         st.markdown("### 🎉 Kết quả nghiên cứu")
+                        if warning:
+                            st.warning(warning)
                         st.markdown(f"**Chủ đề:** {prompt}")
                         st.markdown(f"**Số papers phân tích:** {len(initial_state.get('analyses', []))}")
                         
@@ -310,8 +349,8 @@ if "💬 Chat với Research Assistant" in mode:
                         for i, analysis in enumerate(initial_state.get('analyses', []), 1):
                             meta = analysis.get('metadata', {})
                             title = meta.get('title', 'Unknown')
-                            rel_score = analysis.get('relevance_score', 'N/A')
-                            nov_score = analysis.get('novelty_score', 'N/A')
+                            rel_score = analysis.get('relevance_score') or 'N/A'
+                            nov_score = analysis.get('novelty_score') or 'N/A'
                             st.markdown(f"- **[{i}] {title}**\n  - 🎯 Relevance: **{rel_score}/10** | 💡 Novelty: **{nov_score}/10**")
                         st.markdown("---")
                         
@@ -323,6 +362,7 @@ if "💬 Chat với Research Assistant" in mode:
                             "role": "assistant",
                             "content": f"✅ Đã hoàn thành nghiên cứu về **'{prompt}'**",
                             "literature_review": initial_state["literature_review"],
+                            "warning": warning,
                             "files": initial_state.get('markdown_paths', [])
                         }
                         st.session_state.messages.append(assistant_message)
@@ -451,7 +491,7 @@ elif "📊 View Knowledge Base" in mode:
                         st.markdown(f"**Venue:** {metadata.get('venue', 'N/A')}")
                     with col3:
                         # Sửa key lấy score
-                        st.markdown(f"**Relevance:** {metadata.get('relevance_score', 'N/A')}/10")
+                        st.markdown(f"**Relevance:** {metadata.get('relevance_score') or 'N/A'}/10")
                     
                     st.markdown(f"**Authors:** {metadata.get('authors', 'N/A')}")
                     st.markdown("---")

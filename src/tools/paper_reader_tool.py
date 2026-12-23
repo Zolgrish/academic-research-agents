@@ -48,7 +48,8 @@ def _normalize_heading(text: str) -> str:
     """Chuẩn hóa heading để match linh hoạt hơn."""
     text = _strip_markup(text)
     text = re.sub(r'^\s*(#{1,6})\s*', '', text)
-    text = re.sub(r'^\s*(?:\d+|[IVXLC]+)\.?\s*', '', text, flags=re.IGNORECASE)
+    # Số La Mã/chữ cái phải có dấu chấm, nếu không "Introduction" sẽ mất chữ I
+    text = re.sub(r'^\s*(?:\d+(?:\.\d+)*\.?|(?:[IVXLC]+|[A-Z])\.)\s*', '', text, flags=re.IGNORECASE)
     return text.strip()
 
 def _extract_raw_headings(lines: list) -> list:
@@ -484,8 +485,7 @@ def process_paper_sections(raw_sections: dict, metadata: dict, paper_type: str, 
     for key, content in raw_sections.items():
         if not content:
             continue
-        key_norm = key.strip().lower()
-        key_norm = re.sub(r'^(\d+(\.\d+)*\s*|[\divx]+\.\s*|[a-z]\.\s*)', '', key_norm)
+        key_norm = _normalize_heading(key).lower()
         key_norm = re.sub(r'[\s\-]+', '_', key_norm)
         key_norm = re.sub(r'[^a-z_]', '', key_norm)
 

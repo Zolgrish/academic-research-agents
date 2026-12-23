@@ -53,7 +53,7 @@ def main():
         for i, analysis in enumerate(final_state['analyses'], 1):
             title = analysis.get('metadata', {}).get('title', 'Unknown').replace('**', '') # <-- Thêm .replace('**', '')
             year = analysis.get('metadata', {}).get('year', 'N/A')
-            score = analysis.get('relevance_score', 'N/A')
+            score = analysis.get('relevance_score') or 'N/A'
             print(f"  {i}. [{year}] {title} (Relevance: {score}/10)")
 
 if __name__ == "__main__":

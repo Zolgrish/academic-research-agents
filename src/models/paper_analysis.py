@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List, Literal
+from typing import List, Literal, Optional
 
 class PaperMetadata(BaseModel):
     title: str = Field(..., description="Full title of the paper")
@@ -15,13 +15,13 @@ class PaperMetadata(BaseModel):
     venue: str = Field(..., description="Conference/journal name")
 
 class ResearchProblem(BaseModel):
-    problem_statement: str = Field(..., min_length=30, max_length=800)
-    motivation: str = Field(..., min_length=20, max_length=500)
+    problem_statement: str = Field(..., max_length=800)
+    motivation: str = Field(..., max_length=500)
 
 class Methodology(BaseModel):
     core_method: str = Field(..., max_length=200)
     key_components: List[str] = Field(..., min_items=1, max_items=15)
-    technical_details: str = Field(..., min_length=50, max_length=1000)
+    technical_details: str = Field(..., max_length=1000)
 
 class ExperimentalSetup(BaseModel):
     datasets: List[str] = Field(
@@ -34,8 +34,8 @@ class ExperimentalSetup(BaseModel):
     )
 
 class KeyFindings(BaseModel):
-    main_results: str = Field(..., min_length=30, max_length=1000)
-    conclusions: str = Field(..., min_length=30, max_length=1000)
+    main_results: str = Field(..., max_length=1000)
+    conclusions: str = Field(..., max_length=1000)
 
 class CriticalAnalysis(BaseModel):
     strengths: List[str] = Field(..., min_items=1, max_items=8)
@@ -55,8 +55,8 @@ class PaperAnalysis(BaseModel):
     key_findings: KeyFindings
     critical_analysis: CriticalAnalysis
 
-    relevance_score: int = Field(..., ge=1, le=10)
-    novelty_score: int = Field(..., ge=1, le=10)
+    relevance_score: Optional[int] = Field(None, ge=1, le=10)
+    novelty_score: Optional[int] = Field(None, ge=1, le=10)
     one_sentence_summary: str = Field(..., max_length=300)
 
     citation_key: str = Field(

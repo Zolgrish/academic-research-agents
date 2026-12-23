@@ -6,7 +6,13 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).parent.parent.parent
 load_dotenv(dotenv_path=ROOT_DIR / ".env", override=True)
 
-OLLAMA_BASE = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+# Lần chạy đầu CrewAI hỏi "view traces? [y/N]" trong terminal. Luồng input() đó không bao giờ
+# kết thúc và làm bước import Marker treo vô hạn trên Windows. Biến này tắt câu hỏi.
+os.environ.setdefault("CREWAI_TESTING", "true")
+
+# Trên Windows "localhost" thử IPv6 trước, mỗi kết nối mới mất thêm 2 giây
+OLLAMA_BASE = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").replace("//localhost", "//127.0.0.1")
+os.environ["OLLAMA_API_BASE"] = OLLAMA_BASE  # litellm đọc biến này khi hỏi thông tin model
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:14b-instruct-q5_K_M") 
 
 # LLM chính: Dùng cho Analyzer
@@ -37,7 +43,7 @@ fast_llm = LLM(
 
 # LLM sáng tạo: Dùng cho Synthesizer
 creative_llm = LLM(
-    model="groq/llama-3.3-70b-versatile",
+    model="groq/openai/gpt-oss-120b",
     api_key=os.getenv("GROQ_API_KEY"),
     temperature=0.3,
     timeout=120,
@@ -46,7 +52,7 @@ creative_llm = LLM(
 
 backup_llm = (
     LLM(
-        model="groq/qwen/qwen3-32b",
+        model="groq/qwen/qwen3.8-27b",
         api_key=os.getenv("GROQ_API_KEY"),
         temperature=0.1,
         timeout=120,

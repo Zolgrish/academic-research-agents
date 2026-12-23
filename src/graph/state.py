@@ -15,6 +15,7 @@ class ResearchState(TypedDict):
     analyses: Annotated[List[dict], operator.add]
 
     literature_review: str
+    report_path: str
 
     critique_result: Optional[dict] 
     retry_count: int

@@ -1,0 +1,31 @@
+# Napkin Runbook
+
+## Curation Rules
+- Re-prioritize on every read.
+- Keep recurring, high-value notes only.
+- Max 10 items per category.
+- Each item includes date + "Do instead".
+
+## Execution & Validation (Highest Priority)
+1. **[2026-12-24] Unit tests pass while the real pipeline is wrong**
+   Do instead: run `python -m unittest discover tests`, then run the real graph with the working directory set to an empty temp folder. All `data/` paths are relative, so the user's `data/` stays untouched.
+2. **[2026-12-24] A test hangs or takes minutes: the fake LLM was bypassed**
+   Do instead: patch `Crew` on the `src.graph.nodes` module and never re-import `Crew` inside a function. Patch `duckduckgo_tool._search`, not `DDGS.text` (`DDGS` is a proxy, the patch has no effect).
+
+## Domain Behavior Guardrails
+1. **[2026-12-24] The local model ignores the topic after a CrewAI tool call**
+   Do instead: put the paper text in the prompt and the rules after it. CrewAI adds "ignore all previous instructions" after the last tool call, and an off-topic paper then scores 9/10.
+2. **[2026-12-24] The model invents arXiv IDs that belong to real but unrelated papers**
+   Do instead: accept only IDs found in `search_agent.tools_results`; take titles, authors and years from the arXiv API.
+3. **[2026-12-24] Ollama is slow when Marker still holds VRAM**
+   Do instead: call `release_marker_vram()` before any Ollama call. Check `size_vram` in `/api/ps`: about 11 GB is right, about 7 GB means Marker was not freed.
+4. **[2026-12-24] A Groq model name returns 404**
+   Do instead: list the current models with the Groq API before blaming the code; free models are retired often. The free tier allows about 8000 tokens per minute.
+
+## Shell & Command Reliability
+1. **[2026-12-24] Marker import hangs forever on Windows**
+   Do instead: make sure no thread is blocked in `input()`. CrewAI's first-run "view traces?" question does this; `CREWAI_TESTING=true` in `llm_config.py` turns it off.
+2. **[2026-12-24] Every new connection to `localhost` costs 2 seconds**
+   Do instead: use `127.0.0.1` for Ollama.
+3. **[2026-12-24] A script that runs Marker without a main guard starts itself again**
+   Do instead: put the code under `if __name__ == "__main__":`.

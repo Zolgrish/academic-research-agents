@@ -62,7 +62,9 @@ academic-research-agents/
 ├── data/
 │   ├── papers/                    # Downloaded PDFs
 │   ├── markdown/                  # Parsed Markdown files
+│   ├── reports/                   # One literature review per run
 │   └── chroma_db/                 # Local vector database
+├── tests/                         # Automated tests (no LLM, network or GPU needed)
 ├── docs/                          # Documentation notes
 └── poc/                           # Proof-of-concept / test scripts
 ```
@@ -73,7 +75,8 @@ The main pipeline is organized as follows:
 
 ### 1. Search
 
-The search agent finds relevant academic papers using DuckDuckGo-based search tools.
+The search agent finds arXiv papers using DuckDuckGo-based search tools. Only papers that the search tools
+actually returned are kept; titles, authors and years come from the arXiv API, not from the LLM.
 
 ### 2. Parse
 
@@ -236,7 +239,7 @@ The system generates:
 * Downloaded PDFs in `data/papers/`
 * Parsed Markdown papers in `data/markdown/`
 * Stored embeddings and metadata in `data/chroma_db/`
-* Literature review output in the UI
+* Literature reviews in `data/reports/`, one file per run, also shown in the UI
 * Cached analysis data for reuse
 
 ## Typical Use Case
@@ -282,6 +285,14 @@ It stores each paper as a text document built from:
 * strengths and limitations
 
 This enables semantic search and RAG-style question answering over previously processed papers.
+
+## Tests
+
+```bash
+python -m unittest discover tests
+```
+
+The tests replace the LLM, the network and the database with fakes, so they run in seconds.
 
 ## Development and Test Scripts
 

@@ -6,13 +6,15 @@ from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
 from pathlib import Path
 from rich import print
 
+from src.utils.llm_config import OLLAMA_BASE
+
 CHROMA_PERSIST_DIR = Path("data/chroma_db")
 COLLECTION_NAME = "academic_papers"
 
 def get_chroma_collection():
     """Khởi tạo ChromaDB Client và Collection"""
     ollama_ef = OllamaEmbeddingFunction(
-        url="http://localhost:11434/api/embeddings",
+        url=f"{OLLAMA_BASE}/api/embeddings",
         model_name="nomic-embed-text",
     )
 
@@ -36,7 +38,7 @@ def save_paper_to_db(analysis: dict):
     metadata = analysis.get("metadata", {})
 
     paper_id = _safe_id(
-        analysis.get("citation_key")
+        analysis.get("arxiv_id")  # citation_key như "wang2024" trùng giữa nhiều paper
         or metadata.get("title", "unknown")
     )
 

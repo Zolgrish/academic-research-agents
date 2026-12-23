@@ -27,6 +27,5 @@ ENV/
 .DS_Store
 Thumbs.db
 
-uv.lock
 gen_tree.py
 cautruc_clean.txt

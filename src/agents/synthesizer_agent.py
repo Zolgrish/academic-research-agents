@@ -23,5 +23,3 @@ CRITICAL RULES (MUST FOLLOW):
         allow_delegation=False,
         max_iter=3,
     )
-
-synthesizer_agent = create_synthesizer_agent()

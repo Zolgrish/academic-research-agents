@@ -17,6 +17,3 @@ def create_search_agent():
         allow_delegation=False,
         max_iter=3,
     )
-
-# Export agent instance (singleton pattern)
-search_agent = create_search_agent()

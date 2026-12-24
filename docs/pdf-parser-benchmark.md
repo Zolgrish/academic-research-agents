@@ -223,19 +223,15 @@ A simple scoring approach can be used.
 
 ## 9. Test Script Reference
 
-The repository includes a proof-of-concept test file:
+The comparison script is no longer in the repository; it is in the git history as `poc/test_pdf_parsers.py`.
 
-```text
-poc/test_pdf_parsers.py
-```
-
-This script compares:
+It compared:
 
 - Marker
 - PyMuPDF4LLM
 - PyPDF
 
-It measures parsing duration and prints the first part of each extracted result.
+It measured parsing duration and printed the first part of each extracted result.
 
 ---
 

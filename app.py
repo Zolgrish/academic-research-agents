@@ -1,6 +1,7 @@
 import streamlit as st
 import sys
 import os
+import traceback
 from pathlib import Path
 from datetime import datetime
 
@@ -125,6 +126,11 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
+# Các nút bị khóa trong lúc pipeline chạy, vì bấm vào là Streamlit hủy lượt đang chạy
+running = st.session_state.pop("start_pipeline", False)
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
 # ============================================================================
 # SIDEBAR - CONFIGURATION
 # ============================================================================
@@ -136,7 +142,8 @@ with st.sidebar:
     mode = st.radio(
         "📌 Mode",
         ["💬 Chat với Research Assistant", "🔍 Semantic Search (RAG)", "📊 View Knowledge Base"],
-        label_visibility="collapsed"
+        label_visibility="collapsed",
+        disabled=running
     )
         
     # RAG settings
@@ -158,27 +165,21 @@ with st.sidebar:
     # Knowledge Base stats
     st.markdown("---")
     st.subheader("📊 Database Stats")
-    db_stats = st.empty()
+    try:
+        collection = get_chroma_collection()
+        total_docs = collection.count()
+        st.metric("Total Papers", total_docs)
 
-    def show_db_stats():
-        with db_stats.container():
-            try:
-                collection = get_chroma_collection()
-                total_docs = collection.count()
-                st.metric("Total Papers", total_docs)
+        if total_docs > 0:
+            results = collection.get(include=["metadatas"])
+            years = [m.get('year', 'Unknown') for m in results['metadatas']]
+            st.metric("Year Range", f"{min(years)} - {max(years)}" if years else "N/A")
+    except Exception as e:
+        st.error(f"DB Error: {str(e)[:50]}")
 
-                if total_docs > 0:
-                    results = collection.get(include=["metadatas"])
-                    years = [m.get('year', 'Unknown') for m in results['metadatas']]
-                    st.metric("Year Range", f"{min(years)} - {max(years)}" if years else "N/A")
-            except Exception as e:
-                st.error(f"DB Error: {str(e)[:50]}")
-
-    show_db_stats()
-    
     # Clear database button
     st.markdown("---")
-    with st.popover("🗑️ Xóa Knowledge Base", use_container_width=True):
+    with st.popover("🗑️ Xóa Knowledge Base", use_container_width=True, disabled=running):
         st.warning("Toàn bộ paper đã lưu sẽ bị xóa vĩnh viễn. Không khôi phục được.")
         delete_confirmed = st.button("Xóa vĩnh viễn", type="primary", use_container_width=True)
     if delete_confirmed:
@@ -198,14 +199,6 @@ with st.sidebar:
 # ============================================================================
 # MAIN CONTENT
 # ============================================================================
-
-# Initialize session state
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "pipeline_running" not in st.session_state:
-    st.session_state.pipeline_running = False
-if "last_results" not in st.session_state:
-    st.session_state.last_results = None
 
 # Header
 st.title("🎓 Academic Research Assistant")
@@ -235,179 +228,130 @@ if "💬 Chat với Research Assistant" in mode:
                 for file_path in message["files"]:
                     st.markdown(f"📄 `{file_path}`")
             if "literature_review" in message:
-                with st.expander("📄 Xem Literature Review đầy đủ"):
+                with st.expander("📄 Xem Literature Review", expanded=message is st.session_state.messages[-1]):
                     st.markdown(message["literature_review"])
                     st.download_button(
                         label="📥 Tải xuống Markdown",
                         data=message["literature_review"],
                         file_name=f"literature_review_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md",
                         mime="text/markdown",
-                        key=f"download_review_{idx}" # <-- Thêm dòng này
+                        key=f"download_review_{idx}",
+                        on_click="ignore"
                     )
     
     # Chat input
-    if prompt := st.chat_input("Nhập chủ đề nghiên cứu hoặc câu hỏi..."):
-        # Add user message
+    if prompt := st.chat_input("Nhập chủ đề nghiên cứu hoặc câu hỏi...", disabled=running):
         st.session_state.messages.append({"role": "user", "content": prompt})
-        
-        with st.chat_message("user"):
-            st.markdown(prompt)
-        
-        # Process with assistant
+        st.session_state.start_pipeline = True
+        st.rerun()  # vẽ lại trang với các nút đã khóa rồi mới chạy pipeline
+
+    if running:
+        prompt = st.session_state.messages[-1]["content"]
         with st.chat_message("assistant"):
-            if st.session_state.pipeline_running:
-                st.warning(" Pipeline đang chạy, vui lòng đợi...")
-            else:
-                st.session_state.pipeline_running = True
-                
-                # Show progress
-                progress_bar = st.progress(0)
-                status_text = st.empty()
-                log_container = st.expander("📋 Chi tiết tiến trình", expanded=True)
-                
-                try:
-                    # Initialize state
-                    initial_state = {
-                        "topic": prompt,
-                        "search_results": [],
-                        "markdown_paths": [],
-                        "analyses": [],
-                        "literature_review": "",
-                        "critique_result": None,
-                        "retry_count": 0,
-                        "status": "",
-                        "error_message": ""
+            # Show progress
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+            log_container = st.expander("📋 Chi tiết tiến trình", expanded=True)
+
+            try:
+                # Initialize state
+                initial_state = {
+                    "topic": prompt,
+                    "search_results": [],
+                    "markdown_paths": [],
+                    "analyses": [],
+                    "literature_review": "",
+                    "critique_result": None,
+                    "retry_count": 0,
+                    "status": "",
+                    "error_message": ""
+                }
+
+                # Stream pipeline execution
+                with log_container:
+                    step = 0
+                    # Base pipeline có 5 node. Mỗi revision thêm 1 revise + 1 critique.
+                    total_steps = 5 + (MAX_REVISIONS * 2)
+                    failure_statuses = {
+                        "search_failed",
+                        "parse_failed",
+                        "analyze_failed",
+                        "revision_failed",
                     }
-                    
-                    # Stream pipeline execution
-                    with log_container:
-                        step = 0
-                        # Base pipeline có 5 node. Mỗi revision thêm 1 revise + 1 critique.
-                        total_steps = 5 + (MAX_REVISIONS * 2)
-                        failure_statuses = {
-                            "search_failed",
-                            "parse_failed",
-                            "analyze_failed",
-                            "revision_failed",
-                        }
-                        
-                        def show_running(node):
-                            status_text.markdown(f"<span class='status-running'>{RUNNING[node]}</span>", unsafe_allow_html=True)
 
-                        show_running("search")
-                        for chunk in research_graph.stream(initial_state, stream_mode="updates"):
-                            node_name = list(chunk.keys())[0]
-                            node_data = chunk[node_name]
-                            
-                            # Update state
-                            initial_state.update(node_data)
-                            
-                            # Update progress
-                            step += 1
-                            progress = min(step / total_steps, 1.0)
-                            progress_bar.progress(progress)
-                            
-                            # Log messages
-                            if node_name == "search":
-                                count = len(node_data.get('search_results', []))
-                                st.success(f"✅ **Search Agent**: Tìm thấy {count} papers")
-                            
-                            elif node_name == "parse":
-                                count = len(node_data.get('markdown_paths', []))
-                                st.success(f"✅ **Parser Agent**: Đã parse {count} files")
-                            
-                            elif node_name == "analyze":
-                                count = len(node_data.get('analyses', []))
-                                st.success(f"✅ **Analyzer Agent**: Đã trích xuất {count} analyses")
-                            
-                            elif node_name == "synthesize":
-                                st.success(f"✅ **Synthesizer Agent**: Đã hoàn thành bản nháp")
+                    def show_running(node):
+                        status_text.markdown(f"<span class='status-running'>{RUNNING[node]}</span>", unsafe_allow_html=True)
 
-                            elif node_name == "revise":
-                                revision_no = initial_state.get("retry_count", 0)
-                                if node_data.get("status") != "revision_failed":
-                                    st.success(f"✅ **Revision Node**: Đã hoàn thành revision #{revision_no}")
-                            
-                            elif node_name == "critique":
-                                critique = node_data.get('critique_result') or {}
-                                if critique.get("is_valid"):
-                                    st.success(f"✅ **Critic Agent**: Duyệt, chấm {critique.get('score') or 'N/A'}/10")
-                                else:
-                                    st.info(f"🧐 **Critic Agent**: Chưa duyệt, chấm {critique.get('score') or 'N/A'}/10")
-                            
-                            # Check for errors
-                            if initial_state.get("status") in failure_statuses:
-                                status_text.markdown(f"<span class='status-error'>❌ Lỗi tại {node_name}</span>", unsafe_allow_html=True)
-                                st.error(f"❌ Lỗi: {initial_state.get('error_message', 'Unknown error')}")
-                                progress_bar.empty()
-                                status_text.empty()
-                                break
+                    show_running("search")
+                    for chunk in research_graph.stream(initial_state, stream_mode="updates"):
+                        node_name = list(chunk.keys())[0]
+                        node_data = chunk[node_name]
 
-                            # stream chỉ báo khi một node đã xong, nên hiện bước kế tiếp
-                            next_node = "revise" if initial_state.get("status") == "needs_revision" else NEXT_NODE.get(node_name)
-                            if next_node:
-                                show_running(next_node)
-                    
-                    # Final result
-                    if initial_state.get("literature_review"):
-                        warning = review_warning(initial_state)
-                        status_text.markdown(f"<span class='status-success'>✅ Hoàn thành!</span>", unsafe_allow_html=True)
-                        progress_bar.progress(1.0)
-                        
-                        # Display summary
-                        st.markdown("### 🎉 Kết quả nghiên cứu")
-                        if warning:
-                            st.warning(warning)
-                        st.markdown(f"**Chủ đề:** {prompt}")
-                        st.markdown(f"**Số papers phân tích:** {len(initial_state.get('analyses', []))}")
-                        
-                        # === HIỂN THỊ ĐIỂM RELEVANCE & NOVELTY CỦA TỪNG PAPER ===
-                        st.markdown("#### 📊 Bảng đánh giá các Papers:")
-                        for i, analysis in enumerate(initial_state.get('analyses', []), 1):
-                            meta = analysis.get('metadata', {})
-                            title = meta.get('title', 'Unknown')
-                            rel_score = analysis.get('relevance_score') or 'N/A'
-                            nov_score = analysis.get('novelty_score') or 'N/A'
-                            st.markdown(f"- **[{i}] {title}**\n  - 🎯 Relevance: **{rel_score}/10** | 💡 Novelty: **{nov_score}/10**")
-                        st.markdown("---")
-                        
-                        # Save to session
-                        st.session_state.last_results = initial_state
-                        
-                        # Add to chat history
-                        assistant_message = {
-                            "role": "assistant",
-                            "content": f"✅ Đã hoàn thành nghiên cứu về **'{prompt}'**",
-                            "literature_review": initial_state["literature_review"],
-                            "warning": warning,
-                            "files": initial_state.get('markdown_paths', [])
-                        }
-                        st.session_state.messages.append(assistant_message)
-                        
-                        # Show literature review
-                        with st.expander("📄 Xem Literature Review", expanded=True):
-                            st.markdown(initial_state["literature_review"])
-                        
-                        # Download button
-                        st.download_button(
-                            label="📥 Tải xuống Literature Review",
-                            data=initial_state["literature_review"],
-                            file_name=f"literature_review_{prompt.replace(' ', '_')[:30]}.md",
-                            mime="text/markdown",
-                            use_container_width=True
-                        )
-                    
-                except Exception as e:
-                    status_text.markdown(f"<span class='status-error'>💥 Lỗi hệ thống</span>", unsafe_allow_html=True)
-                    st.error(f"❌ Lỗi: {str(e)}")
-                    import traceback
-                    st.code(traceback.format_exc())
-                
-                finally:
-                    st.session_state.pipeline_running = False
-                    progress_bar.empty()
-                    status_text.empty()
-                    show_db_stats()  # sidebar được vẽ trước khi pipeline lưu paper
+                        # Update state
+                        initial_state.update(node_data)
+
+                        # Update progress
+                        step += 1
+                        progress = min(step / total_steps, 1.0)
+                        progress_bar.progress(progress)
+
+                        # Log messages
+                        if node_name == "search":
+                            count = len(node_data.get('search_results', []))
+                            st.success(f"✅ **Search Agent**: Tìm thấy {count} papers")
+
+                        elif node_name == "parse":
+                            count = len(node_data.get('markdown_paths', []))
+                            st.success(f"✅ **Parser Agent**: Đã parse {count} files")
+
+                        elif node_name == "analyze":
+                            count = len(node_data.get('analyses', []))
+                            st.success(f"✅ **Analyzer Agent**: Đã trích xuất {count} analyses")
+
+                        elif node_name == "synthesize":
+                            st.success(f"✅ **Synthesizer Agent**: Đã hoàn thành bản nháp")
+
+                        elif node_name == "revise":
+                            revision_no = initial_state.get("retry_count", 0)
+                            if node_data.get("status") != "revision_failed":
+                                st.success(f"✅ **Revision Node**: Đã hoàn thành revision #{revision_no}")
+
+                        elif node_name == "critique":
+                            critique = node_data.get('critique_result') or {}
+                            if critique.get("is_valid"):
+                                st.success(f"✅ **Critic Agent**: Duyệt, chấm {critique.get('score') or 'N/A'}/10")
+                            else:
+                                st.info(f"🧐 **Critic Agent**: Chưa duyệt, chấm {critique.get('score') or 'N/A'}/10")
+
+                        # Check for errors
+                        if initial_state.get("status") in failure_statuses:
+                            break
+
+                        # stream chỉ báo khi một node đã xong, nên hiện bước kế tiếp
+                        next_node = "revise" if initial_state.get("status") == "needs_revision" else NEXT_NODE.get(node_name)
+                        if next_node:
+                            show_running(next_node)
+
+                if initial_state["literature_review"]:
+                    scores = "\n".join(
+                        f"- **[{i}] {a['metadata']['title']}**\n"
+                        f"  - 🎯 Relevance: **{a.get('relevance_score') or 'N/A'}/10** | 💡 Novelty: **{a.get('novelty_score') or 'N/A'}/10**"
+                        for i, a in enumerate(initial_state["analyses"], 1)
+                    )
+                    message = {
+                        "content": f"### 🎉 Kết quả nghiên cứu\n\n**Chủ đề:** {prompt}\n\n#### 📊 Bảng đánh giá các Papers:\n\n{scores}",
+                        "literature_review": initial_state["literature_review"],
+                        "warning": review_warning(initial_state),
+                        "files": initial_state["markdown_paths"],
+                    }
+                else:
+                    message = {"content": f"❌ Lỗi tại {node_name}: {initial_state['error_message']}"}
+            except Exception as e:
+                message = {"content": f"💥 Lỗi hệ thống: {e}\n\n```\n{traceback.format_exc()}\n```"}
+
+        # Kết quả nằm trong lịch sử chat nên không mất khi bấm nút khác
+        st.session_state.messages.append({"role": "assistant", **message})
+        st.rerun()  # mở khóa các nút
 
 # ============================================================================
 # MODE 2: SEMANTIC SEARCH (RAG)

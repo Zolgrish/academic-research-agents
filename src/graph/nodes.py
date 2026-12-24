@@ -12,7 +12,7 @@ import unicodedata
 from datetime import datetime
 
 from src.graph.state import ResearchState
-from src.agents.search_agent import search_agent
+from src.agents.search_agent import create_search_agent
 from src.agents.critic_agent import critic_agent
 from src.tools.duckduckgo_tool import ddg_scholar_search
 from src.tools.pdf_parser_tool import download_pdf_tool, markdown_path_for, parse_pdf_tool, release_marker_vram
@@ -149,7 +149,7 @@ def _sanitize_analysis(parsed_json: dict, metadata: dict) -> dict:
 
     for score_field in ['relevance_score', 'novelty_score']:
         try:
-            score = int(float(parsed_json.get(score_field)))
+            score = int(float(str(parsed_json.get(score_field)).split("/")[0]))  # "8/10" -> 8
         except (TypeError, ValueError):
             score = None
         parsed_json[score_field] = score if score and 1 <= score <= 10 else None
@@ -171,11 +171,6 @@ def _is_mentioned(name: str, normalized_text: str) -> bool:
     variants = [re.sub(r'\([^)]*\)', ' ', name), *re.findall(r'\((\w*[A-Z]\w*[A-Z]\w*)\)', name)]
     # Phải có chữ cái: "dataset 1" chép từ prompt chỉ còn "1", paper nào cũng có
     return any(re.search('[a-z]', v) and v in normalized_text for v in map(_normalize_name, variants))
-
-
-def _find_names(names: List[str], text: str, flags: int = 0) -> List[str]:
-    """Các tên xuất hiện nguyên từ ('ARC' không khớp 'research')."""
-    return [n for n in names if re.search(rf'(?<!\w){re.escape(n)}(?!\w)', text, flags)]
 
 
 def extract_arxiv_papers(text: str) -> List[dict]:
@@ -230,6 +225,7 @@ def search_node(state: ResearchState) -> dict:
     """Node 1: Tìm kiếm papers và extract URLs thông minh"""
     print(f"\n[bold cyan]🔍 [Search Node] Đang tìm papers về: {state['topic']}[/]\n")
 
+    search_agent = create_search_agent()  # mỗi lượt một agent, để hai lượt cùng lúc không lẫn kết quả
     task = Task(
         description=f"""Find 3 recent and important academic papers about: '{state['topic']}'.
         You MUST include the direct arXiv URLs (format: https://arxiv.org/pdf/xxxx.xxxxx or https://arxiv.org/abs/xxxx.xxxxx) for each paper.
@@ -238,7 +234,6 @@ def search_node(state: ResearchState) -> dict:
         expected_output="A numbered list of 3 papers with their titles and arXiv URLs.",
         agent=search_agent,
     )
-    search_agent.tools_results = []  # agent dùng chung giữa các lần chạy
     crew = Crew(agents=[search_agent], tasks=[task], verbose=False)
     result = crew.kickoff()
 
@@ -355,6 +350,8 @@ def analyze_with_retry(md_path: str, topic: str, metadata: dict, max_retries: in
     if not sections:
         raise ValueError(f"Không đọc được nội dung từ {md_path}")
     paper_text = "\n\n".join(f"## {name}\n{text}" for name, text in sections.items())
+    # shortcut: Groq miễn phí nhận tối đa 7000 token mỗi phút, dùng gói trả phí thì bỏ giới hạn này
+    backup_max_chars = 18000
 
     use_backup = False
     
@@ -378,7 +375,7 @@ def analyze_with_retry(md_path: str, topic: str, metadata: dict, max_retries: in
 Analyze the academic paper between the PAPER markers.
 
 === PAPER START ===
-{paper_text}
+{paper_text[:backup_max_chars] if use_backup else paper_text}
 === PAPER END ===
 
 CRITICAL RULES:
@@ -480,64 +477,6 @@ def analyze_node(state: ResearchState) -> dict:
                 if dropped:
                     print(f"  [yellow]🗑️ Bỏ {field} không có trong paper: {dropped}[/]")
                     exp_setup[field] = [n for n in exp_setup[field] if n not in dropped]
-
-            if any(k in metadata['title'].lower() for k in ["survey", "review", "overview", "taxonomy"]):
-                analysis_dict['paper_type'] = 'survey'
-
-            if analysis_dict['paper_type'] == 'survey':
-                datasets = exp_setup['datasets']
-                metrics = exp_setup['evaluation_metrics']
-
-                # Danh sách các "retrieval sources" thường bị nhầm thành datasets
-                FAKE_DATASETS = {
-                    'wikipedia', 'factoidwiki', 'dataset-base', 'search engine',
-                    'pre-training corpus', 'common crawl', 'c4', 'pile',
-                    'arxiv', 'pubmed', 'online database', 'freebase', 'cmekg'
-                }
-                
-                # Kiểm tra xem datasets có bị sai không
-                is_datasets_suspicious = (
-                    not datasets 
-                    or len(datasets) < 2
-                    or any(d.lower().strip() in FAKE_DATASETS for d in datasets)
-                )
-                
-                if is_datasets_suspicious:
-                    print(f"  [yellow]🔄 Datasets suspicious/empty. Running Heuristic Correction...[/]")
-                    common_rag_benchmarks = [
-                        'Natural Questions', 'TriviaQA', 'HotpotQA', 'MS-MARCO', 
-                        'SQuAD', 'FEVER', 'MMLU', 'GSM8K', '2WikiMultiHopQA', 'MuSiQue',
-                        'Web Questions', 'PopQA', 'ELI5', 'NarrativeQA', 'ASQA',
-                        'Qasper', 'COVID-QA', 'QuALITY', 'ARC', 'CommonsenseQA',
-                        'Wizard of Wikipedia', 'WikiEvent', 'RAMS', 'T-REx',
-                        'HellaSwag', 'StrategyQA', 'PubHealth', 'CodeSearchNet'
-                    ]
-                    found_ds = _find_names(common_rag_benchmarks, markdown_text)
-
-                    # Merge với datasets cũ (nếu có) nhưng loại bỏ fake datasets
-                    kept_ds = [d for d in datasets if d.lower().strip() not in FAKE_DATASETS]
-                    merged = list(dict.fromkeys(kept_ds + found_ds))  # unique, preserve order
-                    exp_setup['datasets'] = merged[:10]
-                    print(f"  [green]   ✅ Corrected datasets: {merged[:10]}[/]")
-
-                # Kiểm tra metrics có đáng ngờ không (Đã đưa vào trong block của Survey)
-                SUSPECT_METRICS = {'cosine similarity', 'similarity score', 'distance'}
-                is_metrics_suspicious = (
-                    not metrics
-                    or all(m.lower().strip() in SUSPECT_METRICS for m in metrics)
-                )
-
-                if is_metrics_suspicious:
-                    print(f"  [yellow]🔄 Metrics suspicious. Running Heuristic Correction...[/]")
-                    common_rag_metrics = [
-                        'Exact Match', 'F1', 'BLEU', 'ROUGE', 'ROUGE-L', 'Accuracy', 
-                        'Recall', 'Precision', 'Hit Rate', 'MRR', 'NDCG', 
-                        'BERTScore', 'RAGQuestEval', 'Faithfulness', 'Answer Relevance'
-                    ]
-                    found_mt = _find_names(common_rag_metrics, markdown_text, re.IGNORECASE)
-                    if found_mt:
-                        exp_setup['evaluation_metrics'] = found_mt[:10]
-                        print(f"  [green]   ✅ Corrected metrics: {found_mt[:10]}[/]")
 
             analyses.append(analysis_dict)
             print(f"  [green]✅ Phân tích thành công![/]")

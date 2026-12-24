@@ -41,7 +41,6 @@ academic-research-agents/
 ├── src/
 │   ├── agents/
 │   │   ├── search_agent.py
-│   │   ├── parser_agent.py
 │   │   ├── analyzer_agent.py
 │   │   ├── synthesizer_agent.py
 │   │   └── critic_agent.py
@@ -65,8 +64,7 @@ academic-research-agents/
 │   ├── reports/                   # One literature review per run
 │   └── chroma_db/                 # Local vector database
 ├── tests/                         # Automated tests (no LLM, network or GPU needed)
-├── docs/                          # Documentation notes
-└── poc/                           # Proof-of-concept / test scripts
+└── docs/                          # Documentation notes
 ```
 
 ## Workflow
@@ -80,7 +78,7 @@ actually returned are kept; titles, authors and years come from the paper's arXi
 
 ### 2. Parse
 
-The parser agent downloads PDF papers and converts them into Markdown.
+The parse step downloads PDF papers and converts them into Markdown.
 
 ### 3. Analyze
 
@@ -169,17 +167,11 @@ source .venv/bin/activate
 
 ### 3. Install dependencies
 
-Using `uv`:
-
 ```bash
 uv sync
 ```
 
-Or using `pip`:
-
-```bash
-pip install -e .
-```
+Use `uv`, not `pip`: only `uv` reads the setting that picks the CUDA build of PyTorch. Without it, PDF parsing runs on the CPU and is very slow.
 
 ### 4. Prepare Ollama models
 
@@ -204,7 +196,6 @@ Create a `.env` file in the project root:
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=qwen2.5:14b-instruct-q5_K_M
 GROQ_API_KEY=your_groq_api_key
-SEMANTIC_SCHOLAR_API_KEY=your_semantic_scholar_api_key
 ```
 
 ### Notes
@@ -212,7 +203,6 @@ SEMANTIC_SCHOLAR_API_KEY=your_semantic_scholar_api_key
 * `OLLAMA_BASE_URL` controls the local Ollama endpoint.
 * `OLLAMA_MODEL` sets the main local LLM.
 * `GROQ_API_KEY` is used for optional Groq-based models.
-* `SEMANTIC_SCHOLAR_API_KEY` is included for academic API support if needed.
 
 ## Running the App
 
@@ -222,7 +212,7 @@ Start the Streamlit interface with:
 streamlit run app.py
 ```
 
-Then open the local URL shown in the terminal.
+Then open the local URL shown in the terminal. The app has no login, so it only accepts connections from this computer (`.streamlit/config.toml`).
 
 ## Main UI Modes
 
@@ -240,7 +230,6 @@ The system generates:
 * Parsed Markdown papers in `data/markdown/`
 * Stored embeddings and metadata in `data/chroma_db/`
 * Literature reviews in `data/reports/`, one file per run, also shown in the UI
-* Cached analysis data for reuse
 
 ## Typical Use Case
 
@@ -293,19 +282,6 @@ python -m unittest discover tests
 ```
 
 The tests replace the LLM, the network and the database with fakes, so they run in seconds.
-
-## Development and Test Scripts
-
-The `poc/` folder contains experimental and test scripts for:
-
-* arXiv search
-* PDF parsing
-* knowledge base testing
-* LangGraph testing
-* local stack validation
-* full pipeline testing
-
-These scripts are useful for debugging individual components before running the full app.
 
 ## Troubleshooting
 

@@ -49,11 +49,6 @@ def save_paper_to_db(analysis: dict):
         or metadata.get("title", "unknown")
     )
 
-    existing = collection.get(ids=[paper_id])
-    if existing["ids"]:
-        print(f"[yellow]⚠ {paper_id} already exists[/yellow]")
-        return
-
     def format_val(val):
         if val is None:
             return "N/A"
@@ -170,7 +165,7 @@ Applications:
         "novelty_score": safe_int(analysis.get("novelty_score"), 0),
     }
 
-    collection.add(
+    collection.upsert(
         ids=[paper_id],
         documents=[document],
         metadatas=[db_metadata]
@@ -192,29 +187,16 @@ def search_knowledge_base(query: str, top_k: int = 5):
 
     papers = []
 
-    ids = results["ids"][0]
     docs = results["documents"][0]
     metas = results["metadatas"][0]
     dists = results["distances"][0]
 
-    for pid, doc, meta, dist in zip(ids, docs, metas, dists):
+    for doc, meta, dist in zip(docs, metas, dists):
         similarity = round(max(0.0, (1 - dist) * 10), 1)
 
-        full_snippet = doc.replace("\n", " ").strip()
-        preview_snippet = full_snippet
-        if len(preview_snippet) > 400:
-            preview_snippet = preview_snippet[:400].rsplit(" ", 1)[0] + "..."
-
         papers.append({
-            "id": pid,
-            "title": meta.get("title", ""),
-            "year": meta.get("year", 0),
-            "venue": meta.get("venue", ""),
-            "distance": round(dist, 4),
             "similarity": similarity,
-            "snippet": preview_snippet,
-            "content_snippet": preview_snippet,
-            "full_snippet": full_snippet,
+            "full_snippet": doc.replace("\n", " ").strip(),
             "metadata": meta
         })
 
@@ -277,7 +259,7 @@ def rag_query(query: str, top_k: int = 3, on_text=lambda text: None) -> dict:
         context += f"Year: {meta.get('year', 'N/A')}\n"
         context += f"Authors: {meta.get('authors', 'N/A')}\n"
         context += f"Venue: {meta.get('venue', 'N/A')}\n"
-        context += f"Content:\n{res.get('full_snippet', res.get('content_snippet', ''))}\n"
+        context += f"Content:\n{res['full_snippet']}\n"
         
         sources.append({
             "number": i,

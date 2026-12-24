@@ -80,9 +80,6 @@ The agent layer contains specialized roles.
 ### Search Agent
 Finds candidate academic papers using web-based search and academic search strategies.
 
-### Parser Agent
-Downloads and parses PDFs into Markdown, using multiple extraction methods when needed.
-
 ### Analyzer Agent
 Extracts structured information from each paper and converts it into a standardized schema.
 
@@ -203,7 +200,7 @@ The workflow is best understood as a state machine.
 - `analyze_node`
 - `synthesize_node`
 - `critique_node`
-- `save_node`
+- `revise_node`
 
 ### Transition logic
 - Start with search

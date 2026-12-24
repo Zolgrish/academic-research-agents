@@ -212,8 +212,6 @@ def extract_sections(markdown: str) -> dict:
 
     sections = {}
     for idx, (start_line, title) in enumerate(headings):
-        if idx == 0 and start_line < 15:
-            continue
         end_line = headings[idx + 1][0] if idx + 1 < len(headings) else len(lines)
         content = "\n".join(lines[start_line + 1:end_line]).strip()
         
@@ -222,8 +220,15 @@ def extract_sections(markdown: str) -> dict:
         content = re.sub(r'<span[^>]*></span>', '', content)
         content = re.sub(r'!?\[[^\]]*\]\([^)]+\)', '', content)
 
+        if idx == 0 and start_line < 15 and _normalize_heading(title).lower() != "abstract":
+            # Dưới tên paper là tác giả, nhưng nhiều paper để abstract ngay sau đó mà không có heading
+            abstract = re.search(r'\babstract\b\W*', content, re.IGNORECASE)
+            if not abstract:
+                continue
+            title, content = "Abstract", content[abstract.end():]
+
         if content:
-            sections[title] = content
+            sections[title] = f"{sections[title]}\n\n{content}" if title in sections else content
 
     return sections
 
@@ -282,6 +287,9 @@ def process_paper_sections(raw_sections: dict, metadata: dict, paper_type: str, 
         key_norm = re.sub(r'[\s\-]+', '_', key_norm)
         key_norm = re.sub(r'[^a-z_]', '', key_norm)
 
+        if key_norm in ("references", "bibliography"):
+            continue
+
         canonical = SECTION_ALIASES.get(key_norm)
 
         if canonical:
@@ -338,8 +346,7 @@ def process_paper_sections(raw_sections: dict, metadata: dict, paper_type: str, 
     total_extracted = 0
 
     # === CRITICAL: MAX_TOTAL_CHARS để tránh tràn context window ===
-    # Đặt tổng budget tối đa = 7000 chars (~1750 tokens)
-    # Đảm bảo input cho LLM (tool output + prompt + schema) < 8K tokens
+    # 36000 chars (~9000 tokens) để cả prompt vừa num_ctx của Ollama
     MAX_TOTAL_CHARS = 36000
 
     standard_order = [
@@ -386,7 +393,6 @@ def process_paper_sections(raw_sections: dict, metadata: dict, paper_type: str, 
         "metadata": metadata,
         "paper_type": paper_type,
         "sections": final_sections,
-        "full_length": len(markdown),
         "extracted_length": total_extracted,
         "compression_ratio": f"{(total_extracted / len(markdown) * 100):.1f}%" if markdown else "0.0%",
     }

@@ -4,7 +4,7 @@
 .env.*.local
 
 # 2. Dữ liệu nặng và Local State (Không cần thiết cho source code)
-data/chroma_db/
+data/chroma_db*/
 data/chunks/
 data/markdown/
 data/papers/*.pdf

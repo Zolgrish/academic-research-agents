@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 import chromadb
 import httpx
+import streamlit as st
 from chromadb.api.types import EmbeddingFunction
 from streamlit.delta_generator import DeltaGenerator
 from streamlit.testing.v1 import AppTest
@@ -63,12 +64,19 @@ def analysis_json(**overrides):
 
 
 class SearchTest(unittest.TestCase):
+    def setUp(self):
+        self.agents = []
+
     def search(self, answer, get, found=None):
         class SearchCrew(fake_crew(answer)):
-            def kickoff(self):
-                nodes.search_agent.tools_results.append({"result": found or answer})
+            def __init__(crew, agents, **kwargs):
+                super().__init__(**kwargs)
+                crew.agent, = agents
+                self.agents.append(crew.agent)
+
+            def kickoff(crew):
+                crew.agent.tools_results.append({"result": found or answer})
                 return super().kickoff()
-        nodes.search_agent.tools_results = [{"result": "https://arxiv.org/abs/1111.11111 from an earlier topic"}]
         with patch.object(nodes, "Crew", SearchCrew), patch.object(httpx, "get", get), \
                 patch.object(search_tool, "_search", side_effect=search_tool.DDGSException("no network in test")):
             return nodes.search_node({"topic": "rag"})
@@ -94,6 +102,12 @@ class SearchTest(unittest.TestCase):
         out = self.search("arxiv.org/pdf/2308.05672v1.pdf arxiv.org/abs/2407.13193", self.arxiv_down, found)
         # Bỏ ID model bịa (2308.05672), giữ lựa chọn của model lên đầu, bù cho đủ 3 bằng kết quả tìm kiếm
         self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2407.13193", "2507.18910", "2005.11401"])
+
+    def test_each_run_has_its_own_search_agent(self):
+        self.search("arxiv.org/abs/2407.13193", self.arxiv_down)
+        out = self.search("arxiv.org/abs/2005.11401", self.arxiv_down)
+        self.assertIsNot(*self.agents)
+        self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2005.11401"])
 
     def test_id_at_end_of_sentence_is_not_a_second_paper(self):
         papers = nodes.extract_arxiv_papers("https://arxiv.org/abs/2005.11401. https://arxiv.org/pdf/2005.11401v4")
@@ -229,6 +243,30 @@ class SectionTest(unittest.TestCase):
                 out = reader.process_paper_sections({heading: body, "Other": body}, {}, "research", body)
                 self.assertIn(expected, out["sections"])
 
+    def read(self, markdown):
+        with tempfile.TemporaryDirectory() as tmp:
+            md = Path(tmp) / "2401.00001_ab.md"
+            md.write_text(markdown, encoding="utf-8")
+            return reader.read_paper_sections.run(markdown_path=str(md))["sections"]
+
+    BODY = "Some sentence with content here. " * 10
+
+    def test_abstract_below_the_title_is_kept_without_the_authors(self):
+        for abstract in ("*Abstract*—We rank graphs. ", "Abstract\n\nWe rank graphs. ", "## Abstract\n\nWe rank graphs. "):
+            with self.subTest(abstract):
+                out = self.read(f"# Token Graphs\n\nSusan Zhang, MIT\n\n{abstract}{self.BODY}\n\n# 1 Introduction\n\n{self.BODY}")
+                self.assertTrue(out["abstract"].startswith("We rank graphs."), out)
+                self.assertNotIn("Susan Zhang", str(out))
+
+    def test_sections_with_the_same_heading_are_all_kept(self):
+        out = self.read(f"# Token Graphs\n\nSusan Zhang\n\n# Intro\n\n{self.BODY}\n\n# Results\n\nFirst. {self.BODY}\n\n# Results\n\nSecond. {self.BODY}")
+        self.assertIn("First.", out["results"])
+        self.assertIn("Second.", out["results"])
+
+    def test_reference_list_is_not_sent_to_the_llm(self):
+        out = self.read(f"# Token Graphs\n\nSusan Zhang\n\n# Intro\n\n{self.BODY}\n\n# Results\n\n{self.BODY}\n\n# References\n\n[1] Lewis. {self.BODY}")
+        self.assertEqual(sorted(out), ["introduction", "results"])
+
 
 class AnalyzeTest(unittest.TestCase):
     META = {"title": "Token Graphs", "authors": ["Susan Zhang", "Vincent Küttler"], "year": 2026, "venue": "arXiv"}
@@ -290,24 +328,32 @@ class AnalyzeTest(unittest.TestCase):
         a = self.analyze(analysis_json(critical_analysis=critical))["analyses"][0]
         self.assertEqual(a["critical_analysis"], {"strengths": ["fast"], "limitations": ["Small, English-only data."], "potential_applications": ["N/A"]})
 
-    def test_survey_metrics_ignore_case(self):
-        text = "We report accuracy, nDCG and BERTScore. The relevance of this topic grows."
-        a = self.analyze(analysis_json(paper_type="survey"), text=text)["analyses"][0]
-        self.assertEqual(a["experimental_setup"]["evaluation_metrics"], ["Accuracy", "NDCG", "BERTScore"])
-
     def test_long_answers_fit_the_schema(self):
         a = self.analyze(analysis_json(methodology={"core_method": "x" * 300}, one_sentence_summary="word " * 100))["analyses"][0]
         self.assertLessEqual(len(a["methodology"]["core_method"]), 200)
         self.assertLessEqual(len(a["one_sentence_summary"]), 300)
 
-    def test_survey_benchmarks_match_whole_names_only(self):
-        text = "Our research covers programs of high quality. We discuss SQuAD."
-        a = self.analyze(analysis_json(paper_type="survey"), text=text)["analyses"][0]
-        self.assertEqual(a["experimental_setup"]["datasets"], ["SQuAD"])
+    def test_survey_names_are_not_added_or_removed_by_guesswork(self):
+        text = "Cora, Citeseer and PubMed. High-precision data for ARC."
+        setup = {"datasets": ["Cora", "Citeseer", "PubMed"], "baselines": [], "evaluation_metrics": []}
+        a = self.analyze(analysis_json(paper_type="survey", experimental_setup=setup), text=text)["analyses"][0]
+        self.assertEqual(a["experimental_setup"], setup)
 
-    def test_survey_without_benchmarks_stays_empty(self):
-        a = self.analyze(analysis_json(paper_type="survey"), text="Nothing here.")["analyses"][0]
-        self.assertEqual(a["experimental_setup"]["datasets"], [])
+    def test_review_in_the_title_does_not_make_a_survey(self):
+        a = self.analyze(analysis_json(), metadata={**self.META, "title": "Automated Peer Review Generation"})["analyses"][0]
+        self.assertEqual(a["paper_type"], "research")
+
+    def test_backup_llm_gets_a_shorter_paper(self):
+        # Groq miễn phí chỉ nhận 7000 token mỗi phút
+        prompts = []
+        paper = "\n\n".join(f"# {name}\n\n" + "Some words. " * 1500 for name in ("Title", "Introduction", "Background", "Methods", "Results"))
+        self.analyze(RuntimeError("timed out"), text=paper, prompts=prompts)
+        self.assertGreater(len(prompts[0]), 25000)
+        self.assertLess(len(prompts[1]), 23000)
+
+    def test_score_written_as_a_fraction(self):
+        a = self.analyze(analysis_json(relevance_score="8/10", novelty_score="high"))["analyses"][0]
+        self.assertEqual((a["relevance_score"], a["novelty_score"]), (8, None))
 
     def test_missing_fields_are_marked_na(self):
         answer = analysis_json(research_problem={"problem_statement": "Slow."}, critical_analysis=None, relevance_score=None, one_sentence_summary=None)
@@ -328,10 +374,20 @@ class KnowledgeBaseTest(unittest.TestCase):
             def __call__(self, input): return [[1.0, float(len(t))] for t in input]
         collection = chromadb.EphemeralClient().get_or_create_collection("test", embedding_function=Embed())
         with patch.object(kb, "get_chroma_collection", lambda: collection):
-            for arxiv_id in ("2401.00001", "2401.00002", "2401.00002"):
-                kb.save_paper_to_db({"arxiv_id": arxiv_id, "citation_key": "wang2024", "metadata": {"title": arxiv_id}})
-        self.assertEqual(sorted(m["title"] for m in collection.get()["metadatas"]), ["2401.00001", "2401.00002"])
+            for arxiv_id, author in (("2401.00001", "A"), ("2401.00002", "Unknown Author"), ("2401.00002", "B")):
+                kb.save_paper_to_db({"arxiv_id": arxiv_id, "citation_key": "wang2024", "metadata": {"title": arxiv_id, "authors": [author]}})
+        # Lưu lại cùng paper thì cập nhật, không giữ "Unknown Author" của lần arXiv lỗi
+        self.assertEqual(sorted((m["title"], m["authors"]) for m in collection.get()["metadatas"]), [("2401.00001", "A"), ("2401.00002", "B")])
 
+    def test_deleted_knowledge_base_is_empty_and_usable(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, patch.object(kb, "CHROMA_PERSIST_DIR", Path(tmp) / "db"), \
+                patch("ollama.Client.embed", return_value={"embeddings": [[1.0, 2.0]]}):
+            paper = {"arxiv_id": "2401.00001", "metadata": {"title": "A"}}
+            kb.save_paper_to_db(paper)
+            self.assertTrue(kb.reset_knowledge_base()[0])
+            self.assertEqual(kb.get_chroma_collection().count(), 0)
+            kb.save_paper_to_db(paper)
+            self.assertEqual(kb.get_chroma_collection().count(), 1)
 
     def test_embeddings_stay_off_the_gpu(self):
         with patch("ollama.Client.embed", return_value={"embeddings": [[1.0, 2.0]]}) as embed, \
@@ -500,6 +556,27 @@ class AppTestCase(unittest.TestCase):
             self.run_app(chunks=stream())
         for line, words in zip(seen, ["tìm kiếm", "parse PDF", "phân tích", "viết Literature", "phản biện", "sửa Literature", "phản biện"], strict=True):
             self.assertIn(words, line)
+
+    def test_scores_and_errors_stay_after_the_next_click(self):
+        scored = {"analyze": {"analyses": [{"metadata": {"title": "P1"}, "relevance_score": 9, "novelty_score": 7}]}}
+        failed = {"search": {"status": "search_failed", "error_message": "No arXiv URLs found"}}
+        for chunks, expected in (([scored, {"synthesize": {"literature_review": "MY REVIEW"}}], "Relevance: **9/10**"), ([failed], "No arXiv URLs found")):
+            with self.subTest(expected), patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")):
+                app, text, _ = self.run_app(chunks=chunks)
+                self.assertIn(expected, text)
+                app.run()
+                self.assertIn(expected, "\n".join(m.value for m in app.markdown))
+
+    def test_controls_that_would_kill_a_run_are_locked_while_it_runs(self):
+        def stream():
+            st.stop()  # dừng trang ở đúng lúc pipeline đang chạy để xem trạng thái các nút
+            yield
+        with patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")):
+            app, _, _ = self.run_app(chunks=stream())
+            popover, = app.sidebar.get("popover")
+            self.assertTrue(app.sidebar.radio[0].disabled and app.chat_input[0].disabled and popover.proto.popover.disabled)
+            app.run()
+        self.assertFalse(app.sidebar.radio[0].disabled)
 
     def test_paper_count_is_updated_after_a_run(self):
         saved = []

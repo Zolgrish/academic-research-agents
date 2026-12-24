@@ -76,7 +76,7 @@ The main pipeline is organized as follows:
 ### 1. Search
 
 The search agent finds arXiv papers using DuckDuckGo-based search tools. Only papers that the search tools
-actually returned are kept; titles, authors and years come from the arXiv API, not from the LLM.
+actually returned are kept; titles, authors and years come from the paper's arXiv page, not from the LLM.
 
 ### 2. Parse
 

@@ -6,7 +6,6 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,10 +14,10 @@ os.environ.update(OTEL_SDK_DISABLED="true", CREWAI_DISABLE_TELEMETRY="true", ANO
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import arxiv
 import chromadb
 import httpx
 from chromadb.api.types import EmbeddingFunction
+from streamlit.delta_generator import DeltaGenerator
 from streamlit.testing.v1 import AppTest
 
 import crewai.events.listeners.tracing.utils as crewai_tracing
@@ -63,18 +62,30 @@ def analysis_json(**overrides):
 
 
 class SearchTest(unittest.TestCase):
-    def search(self, answer, results, found=None):
+    def search(self, answer, get, found=None):
         class SearchCrew(fake_crew(answer)):
             def kickoff(self):
                 nodes.search_agent.tools_results.append({"result": found or answer})
                 return super().kickoff()
         nodes.search_agent.tools_results = [{"result": "https://arxiv.org/abs/1111.11111 from an earlier topic"}]
-        with patch.object(nodes, "Crew", SearchCrew), patch.object(arxiv.Client, "results", results), \
+        with patch.object(nodes, "Crew", SearchCrew), patch.object(httpx, "get", get), \
                 patch.object(search_tool, "_search", side_effect=search_tool.DDGSException("no network in test")):
             return nodes.search_node({"topic": "rag"})
 
-    def arxiv_down(self, _client=None, _search=None):
-        raise arxiv.HTTPError("https://export.arxiv.org", 3, 503)
+    def arxiv_down(self, _url, **_):
+        raise httpx.ConnectTimeout("timed out")
+
+    def arxiv_pages(self, **pages):
+        """Giả lập arxiv.org: id_<số> -> (mã HTTP, HTML); ID lạ trả 404."""
+        def get(url, **_):
+            status, text = pages.get("id_" + url.rsplit("/", 1)[1].replace(".", "_"), (404, "Not found"))
+            return httpx.Response(status, text=text, request=httpx.Request("GET", url))
+        return get
+
+    PAGE = (200, '<meta name="citation_title" content="RAG &amp; Security" /><meta name="citation_author" content="Zhang, Susan" />'
+                 '<meta name="citation_author" content="Küttler, Vincent" /><meta name="citation_author" content="OpenAI" />'
+                 '<meta name="citation_date" content="2025/09/01" /><meta name="citation_online_date" content="2026/01/02" />')
+    PAGE_METADATA = {"title": "RAG & Security", "authors": ["Susan Zhang", "Vincent Küttler", "OpenAI"], "year": 2025, "venue": "arXiv"}
 
     def test_only_papers_the_search_tool_returned(self):
         found = str([{"url": "https://arxiv.org/html/2507.18910v1"}, {"url": "https://arxiv.org/abs/2407.13193"},
@@ -100,27 +111,33 @@ class SearchTest(unittest.TestCase):
         self.assertEqual([c.args for c in search.call_args_list], [("rag site:arxiv.org", 10)] * 3)
 
     def test_arxiv_call_has_a_timeout(self):
-        with patch("requests.Session.get", side_effect=OSError("stop")) as get, patch("time.sleep"):
-            self.assertRaises(OSError, nodes.fetch_arxiv_metadata, ["2407.13193"])
-        self.assertLessEqual(get.call_args.kwargs["timeout"], 30)
+        with patch.object(httpx, "get", side_effect=httpx.ConnectTimeout("stop")) as get:
+            self.assertEqual(nodes.fetch_arxiv_metadata(["2407.13193"]), {"2407.13193": None})
+        self.assertLessEqual(get.call_args.kwargs["timeout"], 15)
 
     def test_metadata_comes_from_arxiv_and_unknown_ids_are_dropped(self):
-        def results(_client, search):
-            self.assertEqual(search.id_list, ["2509.20324", "9912.99999"])
-            return iter([SimpleNamespace(
-                get_short_id=lambda: "2509.20324v2", title="RAG Security", published=datetime(2025, 9, 1),
-                authors=[SimpleNamespace(name="Susan Zhang")], journal_ref=None)])
-        out = self.search("arxiv.org/abs/2509.20324 arxiv.org/abs/9912.99999", results)
+        out = self.search("arxiv.org/abs/2509.20324 arxiv.org/abs/9912.99999", self.arxiv_pages(id_2509_20324=self.PAGE))
         self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2509.20324"])
-        self.assertEqual(out["search_results"][0]["metadata"],
-                         {"title": "RAG Security", "authors": ["Susan Zhang"], "year": 2025, "venue": "arXiv"})
+        self.assertEqual(out["search_results"][0]["metadata"], self.PAGE_METADATA)
 
-    def test_arxiv_api_down_keeps_the_papers(self):
+    def test_journal_reference_is_the_venue(self):
+        page = (200, self.PAGE[1] + '<td class="tablecell label">Report&nbsp;number:</td>\n<td class="tablecell jref">CERN-PH-EP-2012-218</td>'
+                                    '<td class="tablecell label">Journal&nbsp;reference:</td>\n<td class="tablecell jref">Phys.Lett. B716 (2012) 1-29</td>')
+        out = self.search("arxiv.org/abs/2509.20324", self.arxiv_pages(id_2509_20324=page))
+        self.assertEqual(out["search_results"][0]["metadata"]["venue"], "Phys.Lett. B716 (2012) 1-29")
+
+    def test_one_broken_arxiv_page_does_not_cost_the_others_their_metadata(self):
+        out = self.search("arxiv.org/abs/2407.13193 arxiv.org/abs/2509.20324",
+                          self.arxiv_pages(id_2407_13193=(503, "busy"), id_2509_20324=self.PAGE))
+        self.assertEqual([(p["arxiv_id"], p.get("metadata")) for p in out["search_results"]],
+                         [("2407.13193", None), ("2509.20324", self.PAGE_METADATA)])
+
+    def test_arxiv_down_keeps_the_papers(self):
         out = self.search("arxiv.org/abs/2509.20324", self.arxiv_down)
         self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2509.20324"])
 
-    def test_empty_arxiv_reply_keeps_the_papers(self):
-        out = self.search("arxiv.org/abs/2509.20324", lambda _client, _search: iter([]))
+    def test_arxiv_page_without_metadata_keeps_the_papers(self):
+        out = self.search("arxiv.org/abs/2509.20324", self.arxiv_pages(id_2509_20324=(200, "<html>Are you a robot?</html>")))
         self.assertEqual([p["arxiv_id"] for p in out["search_results"]], ["2509.20324"])
 
     def test_crewai_never_asks_a_question_in_the_terminal(self):
@@ -407,8 +424,8 @@ class SettingsTest(unittest.TestCase):
 
 
 class AppTestCase(unittest.TestCase):
-    def run_app(self, *tail):
-        chunks = [{"synthesize": {"literature_review": "MY REVIEW", "status": "completed"}}, *tail]
+    def run_app(self, *tail, chunks=None):
+        chunks = chunks or [{"synthesize": {"literature_review": "MY REVIEW", "status": "completed"}}, *tail]
         graph = SimpleNamespace(stream=lambda *_a, **_k: iter(chunks))
         with patch.object(workflow, "research_graph", graph), \
                 patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")):
@@ -438,6 +455,27 @@ class AppTestCase(unittest.TestCase):
         _, text, warning = self.run_app(self.critique(None, None, "ollama down"))
         self.assertIn("MY REVIEW", text)
         self.assertIn("chưa được kiểm chứng", warning)
+
+    def test_status_line_names_the_step_that_is_running(self):
+        steps = [("search", {}), ("parse", {}), ("analyze", {}), ("synthesize", {"literature_review": "MY REVIEW"}),
+                 ("critique", {"critique_result": {"is_valid": False, "score": 4}, "status": "needs_revision"}),
+                 ("revise", {"status": "completed"}), ("critique", {"critique_result": {"is_valid": True, "score": 9}, "status": "completed"})]
+        shown, seen = [], []
+        real_markdown = DeltaGenerator.markdown
+
+        def markdown(dg, body, *args, **kwargs):
+            if "status-running" in str(body):
+                shown.append(body)
+            return real_markdown(dg, body, *args, **kwargs)
+
+        def stream():
+            for node, data in steps:
+                seen.append(shown[-1] if shown else "")  # dòng trạng thái trong lúc node này chạy
+                yield {node: data}
+        with patch.object(DeltaGenerator, "markdown", markdown):
+            self.run_app(chunks=stream())
+        for line, words in zip(seen, ["tìm kiếm", "parse PDF", "phân tích", "viết Literature", "phản biện", "sửa Literature", "phản biện"], strict=True):
+            self.assertIn(words, line)
 
     def test_deleting_the_knowledge_base_needs_confirmation(self):
         with patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")), \

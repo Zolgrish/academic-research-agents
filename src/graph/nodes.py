@@ -5,12 +5,11 @@ import json
 from typing import List
 from rich import print
 from crewai import Task, Crew
-import arxiv
+import html
 import httpx
 import time
 import unicodedata
 from datetime import datetime
-from functools import partial
 
 from src.graph.state import ResearchState
 from src.agents.search_agent import search_agent
@@ -196,20 +195,32 @@ def extract_arxiv_papers(text: str) -> List[dict]:
 
 
 def fetch_arxiv_metadata(arxiv_ids: List[str]) -> dict:
-    """Metadata thật từ arXiv API, theo arxiv_id. ID không tồn tại sẽ vắng mặt trong kết quả."""
-    client = arxiv.Client(num_retries=1)
-    # Thư viện arxiv không đặt timeout: máy chủ im lặng là cả pipeline treo
-    client._session.get = partial(client._session.get, timeout=30)
-    results = client.results(arxiv.Search(id_list=arxiv_ids))
-    return {
-        r.get_short_id().split('v')[0]: {
-            "title": r.title,
-            "authors": [a.name for a in r.authors[:5]],
-            "year": r.published.year,
-            "venue": r.journal_ref or "arXiv",
-        }
-        for r in results
-    }
+    """Metadata thật từ trang arxiv.org/abs. ID không tồn tại thì vắng mặt, trang lỗi thì là None.
+
+    Không dùng API export.arxiv.org: nó hay treo hàng chục giây.
+    """
+    metadata = {}
+    for arxiv_id in arxiv_ids:
+        try:
+            page = httpx.get(f"https://arxiv.org/abs/{arxiv_id}", timeout=15, follow_redirects=True)
+            if page.status_code == 404:
+                continue
+            page.raise_for_status()
+            tags = {"title": [], "author": [], "date": []}
+            for name, value in re.findall(r'<meta name="citation_(title|author|date)" content="([^"]*)"', page.text):
+                tags[name].append(" ".join(html.unescape(value).split()))
+            venue = re.search(r'Journal&nbsp;reference:</td>\s*<td class="tablecell jref">([^<]+)', page.text)
+            names = [author.partition(", ") for author in tags["author"][:5]]  # "Zhang, Susan"
+            metadata[arxiv_id] = {
+                "title": tags["title"][0],
+                "authors": [f"{first} {last}".strip() for last, _, first in names],
+                "year": int(tags["date"][0][:4]),
+                "venue": html.unescape(venue[1]).strip() if venue else "arXiv",
+            }
+        except Exception as e:
+            print(f"[yellow]⚠️ Không đọc được trang arXiv của {arxiv_id}, sẽ đọc metadata từ PDF: {e!r}[/]")
+            metadata[arxiv_id] = None
+    return metadata
 
 
 # ==========================================
@@ -238,17 +249,11 @@ def search_node(state: ResearchState) -> dict:
     chosen = [p for p in extract_arxiv_papers(str(result)) if p in found]
     papers = (chosen + [p for p in found if p not in chosen])[:3]
 
-    if papers:
-        try:
-            known = fetch_arxiv_metadata([p['arxiv_id'] for p in papers])
-            if not known:  # arXiv đôi khi trả về trang rỗng; ID bịa sẽ hỏng ở bước tải PDF
-                raise ValueError("arXiv trả về danh sách rỗng")
-            papers = [
-                {**p, "title": known[p['arxiv_id']]["title"], "metadata": known[p['arxiv_id']]}
-                for p in papers if p['arxiv_id'] in known
-            ]
-        except Exception as e:
-            print(f"[yellow]⚠️ Không gọi được arXiv API, sẽ đọc metadata từ PDF: {e}[/]")
+    known = fetch_arxiv_metadata([p['arxiv_id'] for p in papers])
+    papers = [p for p in papers if p['arxiv_id'] in known]
+    for p in papers:
+        if metadata := known[p['arxiv_id']]:
+            p.update(title=metadata["title"], metadata=metadata)
 
     if not papers:
         print("[red]❌ [Search Node] Không tìm thấy URL arXiv nào trong output.[/]")
@@ -458,7 +463,7 @@ def analyze_node(state: ResearchState) -> dict:
 
             metadata = arxiv_metadata.get(arxiv_id)
             if not metadata:
-                # Không gọi được arXiv API: title/năm đọc từ markdown. Tác giả đọc từ markdown
+                # Không đọc được trang arXiv: title/năm đọc từ markdown. Tác giả đọc từ markdown
                 # hay sai (tên trường, đề mục...), thà để trống còn hơn trích dẫn nhầm người.
                 metadata = extract_metadata(markdown_text, filename=os.path.basename(md_path))
                 metadata['authors'] = ['Unknown Author']

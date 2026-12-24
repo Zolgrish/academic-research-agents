@@ -25,6 +25,17 @@ def review_warning(state: dict) -> str:
         return ""
     return f"⚠️ {reason}\n\n**Góp ý của Critic:** {critique.get('feedback') or 'Không có'}"
 
+
+RUNNING = {
+    "search": "🔍 Đang tìm kiếm papers...",
+    "parse": "📥 Đang tải và parse PDFs...",
+    "analyze": "🧠 Đang phân tích nội dung (bước lâu nhất)...",
+    "synthesize": "📝 Đang viết Literature Review...",
+    "critique": "🔍 Đang phản biện...",
+    "revise": "✏️ Đang sửa Literature Review theo phản biện...",
+}
+NEXT_NODE = {"search": "parse", "parse": "analyze", "analyze": "synthesize", "synthesize": "critique", "revise": "critique"}
+
 # ============================================================================
 # CẤU HÌNH TRANG
 # ============================================================================
@@ -276,6 +287,10 @@ if "💬 Chat với Research Assistant" in mode:
                             "revision_failed",
                         }
                         
+                        def show_running(node):
+                            status_text.markdown(f"<span class='status-running'>{RUNNING[node]}</span>", unsafe_allow_html=True)
+
+                        show_running("search")
                         for chunk in research_graph.stream(initial_state, stream_mode="updates"):
                             node_name = list(chunk.keys())[0]
                             node_data = chunk[node_name]
@@ -291,32 +306,26 @@ if "💬 Chat với Research Assistant" in mode:
                             # Log messages
                             if node_name == "search":
                                 count = len(node_data.get('search_results', []))
-                                status_text.markdown(f"<span class='status-running'>🔍 Đang tìm kiếm papers...</span>", unsafe_allow_html=True)
                                 st.success(f"✅ **Search Agent**: Tìm thấy {count} papers")
                             
                             elif node_name == "parse":
                                 count = len(node_data.get('markdown_paths', []))
-                                status_text.markdown(f"<span class='status-running'>📥 Đang tải và parse PDFs...</span>", unsafe_allow_html=True)
                                 st.success(f"✅ **Parser Agent**: Đã parse {count} files")
                             
                             elif node_name == "analyze":
                                 count = len(node_data.get('analyses', []))
-                                status_text.markdown(f"<span class='status-running'>🧠 Đang phân tích nội dung...</span>", unsafe_allow_html=True)
                                 st.success(f"✅ **Analyzer Agent**: Đã trích xuất {count} analyses")
                             
                             elif node_name == "synthesize":
-                                status_text.markdown(f"<span class='status-running'>📝 Đang viết Literature Review...</span>", unsafe_allow_html=True)
                                 st.success(f"✅ **Synthesizer Agent**: Đã hoàn thành bản nháp")
 
                             elif node_name == "revise":
                                 revision_no = initial_state.get("retry_count", 0)
                                 if node_data.get("status") != "revision_failed":
-                                    status_text.markdown(f"<span class='status-running'>✏️ Đang sửa Literature Review theo phản biện...</span>", unsafe_allow_html=True)
                                     st.success(f"✅ **Revision Node**: Đã hoàn thành revision #{revision_no}")
                             
                             elif node_name == "critique":
                                 critique = node_data.get('critique_result') or {}
-                                status_text.markdown(f"<span class='status-running'>🔍 Đang phản biện...</span>", unsafe_allow_html=True)
                                 if critique.get("is_valid"):
                                     st.success(f"✅ **Critic Agent**: Duyệt, chấm {critique.get('score') or 'N/A'}/10")
                                 else:
@@ -329,6 +338,11 @@ if "💬 Chat với Research Assistant" in mode:
                                 progress_bar.empty()
                                 status_text.empty()
                                 break
+
+                            # stream chỉ báo khi một node đã xong, nên hiện bước kế tiếp
+                            next_node = "revise" if initial_state.get("status") == "needs_revision" else NEXT_NODE.get(node_name)
+                            if next_node:
+                                show_running(next_node)
                     
                     # Final result
                     if initial_state.get("literature_review"):

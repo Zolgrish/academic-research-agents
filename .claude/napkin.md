@@ -16,9 +16,9 @@
 1. **[2026-12-24] The local model ignores the topic after a CrewAI tool call**
    Do instead: put the paper text in the prompt and the rules after it. CrewAI adds "ignore all previous instructions" after the last tool call, and an off-topic paper then scores 9/10.
 2. **[2026-12-24] The model invents arXiv IDs that belong to real but unrelated papers**
-   Do instead: accept only IDs found in `search_agent.tools_results`; take titles, authors and years from the arXiv API.
+   Do instead: accept only IDs found in `search_agent.tools_results`; take titles, authors and years from the `arxiv.org/abs` page. The `export.arxiv.org` API often hangs.
 3. **[2026-12-24] Ollama is slow when Marker still holds VRAM**
-   Do instead: call `release_marker_vram()` before any Ollama call. Check `size_vram` in `/api/ps`: about 11 GB is right, about 7 GB means Marker was not freed.
+   Do instead: call `release_marker_vram()` before any Ollama call. Check `size_vram` in `/api/ps`: about 11 GB is right, about 7 GB means Marker was not freed. Other GPU programs (an Android emulator) also slow it down; check `offloaded N/49 layers` in Ollama's `server.log` before comparing timings.
 4. **[2026-12-24] A Groq model name returns 404**
    Do instead: list the current models with the Groq API before blaming the code; free models are retired often. The free tier allows about 8000 tokens per minute.
 

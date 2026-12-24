@@ -173,15 +173,35 @@ Applications:
 
     print(f"[green]✓ Saved {metadata.get('title', 'N/A')}[/green]")
 
+def _name_scores(query: str, docs: list) -> list:
+    """Điểm cho mỗi paper có đúng tên được hỏi (HotpotQA, RAG...); tên càng ít paper có thì điểm càng cao.
+
+    So nghĩa bằng vector không phân biệt được tên dataset. Một từ là tên khi mọi paper đều viết nó
+    với hai chữ hoa hoặc có cả chữ và số, nên người hỏi gõ chữ thường cũng được.
+    """
+    def words(text):
+        return re.findall(r"[A-Za-z0-9]+", re.sub(r"(?<=[A-Z])s\b", "", text))  # LLMs -> LLM
+
+    doc_words = [words(doc) for doc in docs]
+    not_names = {w.lower() for ws in doc_words for w in ws if not re.search(r"[A-Z].*[A-Z]|[A-Za-z]\d|\d[A-Za-z]", w)}
+    doc_words = [{w.lower() for w in ws} for ws in doc_words]
+
+    matches = [[name in ws for ws in doc_words] for name in {w.lower() for w in words(query)} - not_names]
+    # Tên gồm nhiều từ thường, như "Natural Questions"
+    matches += [[phrase in doc for doc in docs] for phrase in re.findall(r"[A-Z]\w+(?: [A-Z]\w+)+", query)]
+    return [sum(m[i] / sum(m) for m in matches if any(m)) for i in range(len(docs))]
+
+
 def search_knowledge_base(query: str, top_k: int = 5):
     collection = get_chroma_collection()
 
     if collection.count() == 0:
         return []
 
+    # shortcut: xếp hạng lại toàn bộ paper mỗi câu hỏi, kho vài nghìn paper thì nên dùng chỉ mục từ khóa
     results = collection.query(
         query_texts=[query],
-        n_results=top_k,
+        n_results=collection.count(),
         include=["documents", "metadatas", "distances"]
     )
 
@@ -191,17 +211,18 @@ def search_knowledge_base(query: str, top_k: int = 5):
     metas = results["metadatas"][0]
     dists = results["distances"][0]
 
-    for doc, meta, dist in zip(docs, metas, dists):
+    for doc, meta, dist, name_score in zip(docs, metas, dists, _name_scores(query, docs)):
         similarity = round(max(0.0, (1 - dist) * 10), 1)
 
         papers.append({
+            "name_score": name_score,
             "similarity": similarity,
             "full_snippet": doc.replace("\n", " ").strip(),
             "metadata": meta
         })
 
-    papers.sort(key=lambda x: x["similarity"], reverse=True)
-    return papers
+    papers.sort(key=lambda x: (x["name_score"], x["similarity"]), reverse=True)
+    return papers[:top_k]
 
 def reset_knowledge_base():
     """Xóa toàn bộ Knowledge Base một cách an toàn trên Windows"""

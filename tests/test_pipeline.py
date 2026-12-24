@@ -411,6 +411,21 @@ class KnowledgeBaseTest(unittest.TestCase):
         # Lưu lại cùng paper thì cập nhật, không giữ "Unknown Author" của lần arXiv lỗi
         self.assertEqual(sorted((m["title"], m["authors"]) for m in collection.get()["metadatas"]), [("2401.00001", "A"), ("2401.00002", "B")])
 
+    def test_papers_with_the_name_in_the_question_come_first(self):
+        texts = {"A": "Which papers use data? A general study of all retrieval.", "D": "An LLM with ALL-IN-ONE design, RAG and MS-MARCO.",
+                 "C": "RAG for LLMs on Natural Questions.", "B": "RAG on HotPotQA. Uses all data."}
+        found = {"ids": [list(texts)], "documents": [list(texts.values())], "metadatas": [[{"title": t} for t in texts]],
+                 "distances": [[0.1, 0.2, 0.3, 0.4]]}
+        collection = SimpleNamespace(count=lambda: 4, query=lambda n_results, **_: {k: [v[0][:n_results]] for k, v in found.items()})
+        with patch.object(kb, "get_chroma_collection", return_value=collection):
+            for question, expected in {
+                "Which papers use HotpotQA?": "BAD", "which papers use hotpotqa": "BAD", "Which papers use Natural Questions?": "CAD",
+                "Which papers use MS MARCO?": "DAC", "Which RAG papers use HotpotQA?": "BDC", "limitations of LLMs": "DCA",
+                "Which papers use all data?": "ADC", "Which papers use TriviaQA?": "ADC",
+            }.items():
+                with self.subTest(question):
+                    self.assertEqual("".join(p["metadata"]["title"] for p in kb.search_knowledge_base(question, top_k=3)), expected)
+
     def test_deleted_knowledge_base_is_empty_and_usable(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, patch.object(kb, "CHROMA_PERSIST_DIR", Path(tmp) / "db"), \
                 patch("ollama.Client.embed", return_value={"embeddings": [[1.0, 2.0]]}):

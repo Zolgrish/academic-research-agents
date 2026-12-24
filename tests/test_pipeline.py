@@ -29,6 +29,7 @@ import src.tools.duckduckgo_tool as search_tool
 import src.tools.paper_reader_tool as reader
 import src.tools.pdf_parser_tool as pdf_tool
 import src.utils.knowledge_base as kb
+from src.utils.llm_config import get_llm
 
 
 def fake_crew(answer, prompts=None):
@@ -341,6 +342,19 @@ class KnowledgeBaseTest(unittest.TestCase):
         self.assertEqual(embed.call_args.kwargs["options"], {"num_gpu": 0})
         self.assertEqual(embed_text.name(), "ollama")  # đổi tên là Chroma từ chối mở database cũ
 
+    def test_rag_answer_is_shown_while_it_is_written(self):
+        papers = [{"metadata": {"title": t}, "full_snippet": t, "similarity": 8.0} for t in ("A", "B")]
+        chunks = [SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=c))]) for c in ("Graphs", " help [2].", None)]
+        shown = []
+        with patch.object(kb, "search_knowledge_base", return_value=papers), \
+                patch("litellm.completion", return_value=iter(chunks)) as completion:
+            result = kb.rag_query("why graphs?", on_text=shown.append)
+        self.assertEqual(shown, ["Graphs", "Graphs help [2]."])
+        self.assertEqual((result["answer"], [s["title"] for s in result["sources"]]), ("Graphs help [2].", ["B"]))
+        self.assertTrue(completion.call_args.kwargs["stream"])
+        # num_ctx khác model chính thì Ollama phải nạp lại model
+        self.assertEqual(completion.call_args.kwargs["num_ctx"], get_llm("primary").additional_params["num_ctx"])
+
 
 class CritiqueTest(unittest.TestCase):
     def critique(self, answer, retry_count=0):
@@ -486,6 +500,43 @@ class AppTestCase(unittest.TestCase):
             self.run_app(chunks=stream())
         for line, words in zip(seen, ["tìm kiếm", "parse PDF", "phân tích", "viết Literature", "phản biện", "sửa Literature", "phản biện"], strict=True):
             self.assertIn(words, line)
+
+    def test_paper_count_is_updated_after_a_run(self):
+        saved = []
+
+        def stream(*_a, **_k):
+            saved.extend([{"year": 2020}, {"year": 2024}])
+            yield {"synthesize": {"literature_review": "MY REVIEW", "status": "completed"}}
+        collection = SimpleNamespace(count=lambda: len(saved), get=lambda **_k: {"metadatas": saved})
+        with patch.object(workflow, "research_graph", SimpleNamespace(stream=stream)), \
+                patch.object(kb, "get_chroma_collection", return_value=collection):
+            app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+            self.assertEqual([m.value for m in app.sidebar.metric], ["0"])
+            app.chat_input[0].set_value("rag").run()
+        self.assertFalse(app.exception)
+        self.assertEqual([m.value for m in app.sidebar.metric], ["2", "2020 - 2024"])
+
+    def test_rag_page_shows_the_answer_as_it_grows(self):
+        shown = []
+        real_markdown = DeltaGenerator.markdown
+
+        def markdown(dg, body, *args, **kwargs):
+            shown.append(body)
+            return real_markdown(dg, body, *args, **kwargs)
+
+        def rag_query(query, top_k, on_text):
+            on_text("Graphs")
+            return {"answer": "Graphs help.", "sources": [], "confidence": 8.0}
+        with patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")), \
+                patch.object(kb, "rag_query", rag_query), patch.object(DeltaGenerator, "markdown", markdown):
+            app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+            app.sidebar.radio[0].set_value("🔍 Semantic Search (RAG)").run()
+            app.chat_input[0].set_value("why graphs?").run()
+        self.assertFalse(app.exception)
+        self.assertIn("Graphs", shown)
+        text = [m.value for m in app.main.markdown]
+        self.assertIn("Graphs help.", text)
+        self.assertNotIn("Graphs", text)  # bản viết dở được thay, không nằm lại trên trang
 
     def test_deleting_the_knowledge_base_needs_confirmation(self):
         with patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")), \

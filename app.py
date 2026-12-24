@@ -158,19 +158,23 @@ with st.sidebar:
     # Knowledge Base stats
     st.markdown("---")
     st.subheader("📊 Database Stats")
-    try:
-        collection = get_chroma_collection()
-        total_docs = collection.count()
-        st.metric("Total Papers", total_docs)
-        
-        if total_docs > 0:
-            # Get unique years
-            results = collection.get(include=["metadatas"])
-            years = [m.get('year', 'Unknown') for m in results['metadatas']]
-            unique_years = len(set(years))
-            st.metric("Year Range", f"{min(years)} - {max(years)}" if years else "N/A")
-    except Exception as e:
-        st.error(f"DB Error: {str(e)[:50]}")
+    db_stats = st.empty()
+
+    def show_db_stats():
+        with db_stats.container():
+            try:
+                collection = get_chroma_collection()
+                total_docs = collection.count()
+                st.metric("Total Papers", total_docs)
+
+                if total_docs > 0:
+                    results = collection.get(include=["metadatas"])
+                    years = [m.get('year', 'Unknown') for m in results['metadatas']]
+                    st.metric("Year Range", f"{min(years)} - {max(years)}" if years else "N/A")
+            except Exception as e:
+                st.error(f"DB Error: {str(e)[:50]}")
+
+    show_db_stats()
     
     # Clear database button
     st.markdown("---")
@@ -403,6 +407,7 @@ if "💬 Chat với Research Assistant" in mode:
                     st.session_state.pipeline_running = False
                     progress_bar.empty()
                     status_text.empty()
+                    show_db_stats()  # sidebar được vẽ trước khi pipeline lưu paper
 
 # ============================================================================
 # MODE 2: SEMANTIC SEARCH (RAG)
@@ -438,36 +443,36 @@ elif "🔍 Semantic Search (RAG)" in mode:
         
         # Generate response với RAG
         with st.chat_message("assistant"):
+            answer_box = st.empty()
             with st.spinner("🔄 Đang tìm kiếm và tổng hợp câu trả lời..."):
                 # Gọi RAG query (truyền biến top_k từ sidebar vào)
-                result = rag_query(query, top_k=top_k)
-                
-                answer = result["answer"]
-                sources = result["sources"]
-                confidence = result["confidence"]
-                
-                # Hiển thị confidence score
-                if confidence > 0:
-                    st.metric("Độ tin cậy (Average Similarity)", f"{confidence}/10")
-                
-                # Hiển thị câu trả lời
-                st.markdown(answer)
-                
-                # Hiển thị sources
-                if sources:
-                    with st.expander(f"📚 Nguồn tham khảo ({len(sources)} papers)"):
-                        for src in sources:
-                            st.markdown(f"**[{src['number']}] {src['title']}** ({src['year']})")
-                            st.caption(f"Authors: {src['authors']}")
-                            st.caption(f"Similarity: {src['similarity']}/10")
-                            st.markdown("---")
-                
-                # Save to history
-                st.session_state.rag_messages.append({
-                    "role": "assistant",
-                    "content": answer,
-                    "sources": sources
-                })
+                result = rag_query(query, top_k=top_k, on_text=answer_box.markdown)
+
+            answer = result["answer"]
+            sources = result["sources"]
+            confidence = result["confidence"]
+
+            answer_box.markdown(answer)
+
+            # Hiển thị confidence score
+            if confidence > 0:
+                st.metric("Độ tin cậy (Average Similarity)", f"{confidence}/10")
+
+            # Hiển thị sources
+            if sources:
+                with st.expander(f"📚 Nguồn tham khảo ({len(sources)} papers)"):
+                    for src in sources:
+                        st.markdown(f"**[{src['number']}] {src['title']}** ({src['year']})")
+                        st.caption(f"Authors: {src['authors']}")
+                        st.caption(f"Similarity: {src['similarity']}/10")
+                        st.markdown("---")
+
+            # Save to history
+            st.session_state.rag_messages.append({
+                "role": "assistant",
+                "content": answer,
+                "sources": sources
+            })
     
     # Clear chat button
     if st.button("🗑️ Xóa lịch sử chat", use_container_width=True):

@@ -242,9 +242,11 @@ def reset_knowledge_base():
     except Exception as e:
         return False, f"Lỗi khi xóa: {str(e)}"
 
-def rag_query(query: str, top_k: int = 3) -> dict:
+def rag_query(query: str, top_k: int = 3, on_text=lambda text: None) -> dict:
     """
     RAG Pipeline: Retrieve relevant papers → Generate answer with LLM
+
+    on_text được gọi với phần câu trả lời đã có, mỗi khi model viết thêm chữ.
     
     Returns:
         dict: {
@@ -288,6 +290,7 @@ def rag_query(query: str, top_k: int = 3) -> dict:
     
     # Bước 3: Generate (Dùng LLM tổng hợp câu trả lời)
     try:
+        import litellm
         from src.utils.llm_config import get_llm
         llm = get_llm("primary")
         
@@ -311,17 +314,16 @@ DO NOT add a "References" section at the end - sources will be displayed separat
 
 ANSWER:"""
         
-        # Đối tượng LLM của CrewAI yêu cầu truyền vào list messages
+        # llm.call của CrewAI chỉ trả về khi đã viết xong, nên gọi litellm với đúng tham số của nó
         try:
-            messages = [{"role": "user", "content": prompt}]
-            response = llm.call(messages)
-            
-            # CrewAI có thể trả về string hoặc object, ta ép kiểu an toàn
-            if hasattr(response, 'content'):
-                answer = response.content.strip()
-            else:
-                answer = str(response).strip()
-                
+            params = llm._prepare_completion_params([{"role": "user", "content": prompt}])
+            answer = ""
+            for chunk in litellm.completion(**{**params, "stream": True}):
+                if text := chunk.choices[0].delta.content:
+                    answer += text
+                    on_text(answer)
+            answer = answer.strip()
+
         except Exception as llm_err:
             return {
                 "answer": f"❌ Lỗi khi gọi LLM: {str(llm_err)}",

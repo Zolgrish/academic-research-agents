@@ -163,6 +163,8 @@ Applications:
         "paper_type": str(analysis.get("paper_type", ""))[:50],
         "relevance_score": safe_int(analysis.get("relevance_score"), 0),
         "novelty_score": safe_int(analysis.get("novelty_score"), 0),
+        # Để ngoài document: bảng số làm lệch vector tìm kiếm
+        "result_tables": str(analysis.get("result_tables") or ""),
     }
 
     collection.upsert(
@@ -281,6 +283,9 @@ def rag_query(query: str, top_k: int = 3, on_text=lambda text: None) -> dict:
         context += f"Authors: {meta.get('authors', 'N/A')}\n"
         context += f"Venue: {meta.get('venue', 'N/A')}\n"
         context += f"Content:\n{res['full_snippet']}\n"
+        # Chỉ 3 paper đầu có bảng, nhiều hơn thì prompt dài quá num_ctx
+        if i <= 3 and meta.get("result_tables"):
+            context += f"Result Tables (copied from the paper):\n{meta['result_tables']}\n"
         
         sources.append({
             "number": i,
@@ -311,7 +316,7 @@ YOUR TASK:
 3. Cite sources using [1], [2], [3] format corresponding to the paper numbers above.
 4. If the papers don't contain enough information, state that clearly.
 5. Be concise but thorough (3-5 paragraphs max).
-6. Focus on factual information from the papers, do not hallucinate.
+6. Focus on factual information from the papers, do not hallucinate. Keep abbreviations as written; never guess what one stands for.
 
 DO NOT add a "References" section at the end - sources will be displayed separately.
 

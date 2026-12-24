@@ -376,6 +376,10 @@ class AnalyzeTest(unittest.TestCase):
         self.assertNotIn("Third", a["result_tables"])
         self.assertNotIn("Set", a["result_tables"])
         self.assertIn("|Net0 [8]|80.21|0.02|0.55|", nodes.format_analyses_for_llm([a]))
+        # Marker dồn nhiều hàng vào một ô bằng <br>: tách lại thành hàng, không để số dính liền
+        joined = table("Net", 80) + "\n| A<br>B | 1.5<br>2.5 | **3.5**<br>4.5 | 5.5<br>6.5 |\n| C<br>D | 7.5 | 8.5<br>9.5 | 0.5 |"
+        copied = nodes._result_tables(joined)
+        self.assertIn("|A|1.5|3.5|5.5|\n|B|2.5|4.5|6.5|\n|C D|7.5|8.5 9.5|0.5|", copied)
         # Có paper đặt chú thích dưới bảng: không gắn chú thích của bảng trước cho bảng sau
         below = "\n\n".join([table("Net", 80), "Table 1: On Synapse", table("Second", 60), "Table 2: On ACDC"])
         self.assertEqual([line for line in nodes._result_tables(below).split("\n") if "Table" in line], ["Table 1: On Synapse", "Table 2: On ACDC"])
@@ -455,6 +459,18 @@ class KnowledgeBaseTest(unittest.TestCase):
                 with self.subTest(question):
                     self.assertEqual("".join(p["metadata"]["title"] for p in kb.search_knowledge_base(question, top_k=3)), expected)
 
+    def test_rag_reads_the_result_tables_of_the_first_papers(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, patch.object(kb, "CHROMA_PERSIST_DIR", Path(tmp) / "db"), \
+                patch("ollama.Client.embed", return_value={"embeddings": [[1.0, 2.0]]}) as embed, patch("litellm.completion", return_value=iter([])) as completion:
+            for i in range(4):
+                kb.save_paper_to_db({"arxiv_id": f"2401.0000{i}", "metadata": {"title": f"P{i}"}, "result_tables": f"|PKD|38.{i}|\n|Ours|39.{i}|"})
+            embedded = str(embed.call_args_list)
+            kb.rag_query("which is best?", top_k=4)
+        prompt = str(completion.call_args.kwargs["messages"][0]["content"])
+        self.assertEqual(prompt.count("|PKD|38."), 3)  # 10 paper kèm bảng thì prompt dài quá num_ctx
+        self.assertRegex(prompt, r"\|PKD\|38\.\d\|\n\|Ours\|")
+        self.assertNotIn("PKD", embedded)  # bảng số không được làm lệch vector tìm kiếm
+
     def test_deleted_knowledge_base_is_empty_and_usable(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, patch.object(kb, "CHROMA_PERSIST_DIR", Path(tmp) / "db"), \
                 patch("ollama.Client.embed", return_value={"embeddings": [[1.0, 2.0]]}):
@@ -491,7 +507,7 @@ class KnowledgeBaseTest(unittest.TestCase):
 class CritiqueTest(unittest.TestCase):
     def critique(self, answer, retry_count=0):
         state = {"analyses": [], "literature_review": "draft", "retry_count": retry_count}
-        with patch.object(type(get_llm()), "call", side_effect=[answer]):
+        with patch.object(type(get_llm()), "call", side_effect=[answer] * 4), patch.object(nodes.time, "sleep"):
             out = nodes.critique_node(state)
         return out["critique_result"], workflow.check_critique_status({**state, **out})
 
@@ -512,6 +528,27 @@ class CritiqueTest(unittest.TestCase):
         self.assertTrue(result["is_valid"])
         self.assertEqual(route, "end")
 
+    def test_critic_is_asked_again_when_its_answer_is_cut_off(self):
+        busy = RuntimeError("Rate limit reached. Please try again in 50s.")
+        cut = '{"is_valid": false, "score": 6, "feedback": "1. The review says 38.7. Wait, let me check'
+        with patch.object(type(get_llm()), "call", side_effect=[busy, cut, busy, '{"is_valid": true, "score": 9}']) as call, patch.object(nodes.time, "sleep"):
+            out = nodes.critique_node({"analyses": [], "literature_review": "draft"})
+        self.assertEqual((out["critique_result"]["is_valid"], call.call_count), (True, 4))
+
+    def test_wrong_gains_are_sent_back_even_when_the_critic_approves(self):
+        analyses = [{"metadata": {"title": "CrossKD"}, "key_findings": {"main_results": "DSC improves by 1.14% to 83.36."}}]
+        right = ("It gains +1.14 % on Synapse (83.36 vs. 82.21). AP rises from 31.9 to 34.8 (+2.9). From 50.0 to 55.0 is +10.0 %.\n"
+                 "| 38.7 | +5.5 | 35.8 |\nRM + PFI reaches 34.8 AP.")
+        wrong = "The best setup reaches **38.7** AP (↑\u202f+3.9 over the baseline **35.8** AP) on COCO."
+        for answer, note in (('{"is_valid": true, "score": 9, "feedback": "No issues found"}', ""), ('{"is_valid": false, "score": 5, "feedback": "Bad [2]."}', "Bad [2].")):
+            with self.subTest(answer), patch.object(type(get_llm()), "call", return_value=answer):
+                run = lambda review: nodes.critique_node({"analyses": analyses, "literature_review": review})["critique_result"]
+                self.assertNotIn("+", run(right)["feedback"])
+                result = run(f"{right} {wrong}")
+                self.assertIs(result["is_valid"], False)
+                self.assertTrue(result["feedback"].startswith(note))
+                self.assertIn("+3.9", result["feedback"])
+                self.assertNotIn("No issues found", result["feedback"])
 
     def test_critic_reads_the_same_source_as_the_writer(self):
         analyses = [{"metadata": {"title": "Token Graphs"}, "critical_analysis": {"limitations": ["Needs tuning"]}, "result_tables": "|Net|80.21|"}]

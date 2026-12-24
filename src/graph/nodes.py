@@ -10,6 +10,7 @@ import httpx
 import time
 import unicodedata
 from datetime import datetime
+from itertools import permutations
 
 from src.graph.state import ResearchState
 from src.agents.search_agent import create_search_agent
@@ -409,11 +410,16 @@ def _result_tables(markdown: str, max_chars: int = 2000) -> str:
 
     Bảng kết quả là bảng có từ 15 số thập phân; giới hạn độ dài vì Groq miễn phí từ chối prompt dài.
     """
-    text = re.sub(r"<[^>]+>|\*\*", "", markdown)
+    text = re.sub(r"<(?!br\b)[^>]+>|\*\*", "", markdown)
     text = re.sub(r"\[((?:\\.|[^\]\\])*)\]\([^)]*\)", r"\1", text).replace("\\[", "[").replace("\\]", "]")
     tables, captions = [], []
     for match in re.finditer(r"(?:^[ \t]*\|.*(?:\n|\Z)){3,}", text, re.MULTILINE):
-        rows = [[cell.strip() for cell in row.strip().strip("|").split("|")] for row in match.group().strip().split("\n")]
+        rows = []
+        for row in match.group().strip().split("\n"):
+            # Marker hay dồn nhiều hàng vào một ô bằng <br>
+            cells = [[part.strip() for part in re.split(r"<br\s*/?>", cell)] for cell in row.strip().strip("|").split("|")]
+            same = len({len(parts) for parts in cells}) == 1
+            rows += zip(*cells) if same else [[" ".join(parts) for parts in cells]]
         rows = [f"|{'|'.join(row)}|" for row in rows if re.search(r"\w", "".join(row))]
         table = "\n".join(rows)
         nearby = [text[:match.start()].strip().split("\n")[-1].strip()[:300], text[match.end():].strip().split("\n")[0].strip()[:300]]
@@ -601,6 +607,21 @@ def _retry_wait(error: Exception) -> float:
     return float(match.group(1)) + 1 if match else 2
 
 
+def _wrong_gains(review: str, source: str) -> List[str]:
+    """Tìm câu ghi mức tăng "+3.9" mà hai số cùng câu không ra được và nguồn cũng không có; LLM hay trừ sai."""
+    wrong = []
+    for sentence in re.split(r"(?<!vs)\.\s+|\||\n", review):
+        gains = re.findall(r"\+\s?(\d+\.\d+)", sentence)
+        values = [float(v) for v in re.findall(r"(?<![\w.])\d+\.\d+", re.sub(r"\+\s?\d+\.\d+", "", sentence))]
+        for gain in gains:
+            if len(values) < 2 or re.search(rf"(?<![\d.]){re.escape(gain)}(?!\d)", source):
+                continue
+            if not any(abs(a - b - float(gain)) < 0.051 or (b and abs((a / b - 1) * 100 - float(gain)) < 0.051)
+                       for a, b in permutations(values, 2)):
+                wrong.append(f'"+{gain}" does not match the numbers in: "{sentence.strip()}". Recalculate it.')
+    return wrong
+
+
 def critique_node(state: ResearchState) -> dict:
     """Node đánh giá chất lượng bài Literature Review"""
     from src.utils.llm_config import get_llm
@@ -610,10 +631,11 @@ def critique_node(state: ResearchState) -> dict:
     # Lấy retry count hiện tại
     retry_count = state.get("retry_count", 0)
     
+    source = format_analyses_for_llm(state["analyses"])
     prompt = f"""You are a strict peer reviewer. Check the Literature Review against the source facts it was written from.
 
 [Source facts]:
-{format_analyses_for_llm(state['analyses'])}
+{source}
 
 [Literature Review]:
 {state['literature_review']}
@@ -629,20 +651,28 @@ Output ONLY a valid JSON object with this exact structure:
 Set is_valid to false only for a wrong citation, a statement the source facts contradict, or a broken evidence rule. Ignore wording, rounding and statements that are merely less detailed than the source."""
 
     # Critic hỏng không được làm mất bài viết, cũng không được tính là đã duyệt
-    critique, error = {}, ""
-    for attempt in range(2):
+    # Câu trả lời lan man bị cắt ở max_tokens thì hỏi lại; lần hỏi lại thường phải chờ hạn mức của Groq
+    critique, is_valid, error = {}, None, ""
+    for attempt in range(4):
         try:
             critique = _extract_json_from_text(get_llm("critic").call(prompt)) or {}
+            # True/False là kết luận của Critic, None là chưa kiểm chứng được
+            is_valid = {"true": True, "false": False}.get(str(critique.get("is_valid")).lower())
+            if is_valid is not None:
+                break
             error = "Critic không trả về JSON có is_valid."
-            break
         except Exception as e:
             error = f"Critic gặp lỗi: {e}"
-            if attempt or "rate limit" not in str(e).lower():
+            if "rate limit" not in str(e).lower():
                 break
-            time.sleep(_retry_wait(e))
+            if attempt < 3:
+                time.sleep(_retry_wait(e))
 
-    # True/False là kết luận của Critic, None là chưa kiểm chứng được
-    is_valid = {"true": True, "false": False}.get(str(critique.get("is_valid")).lower())
+    if wrong_gains := _wrong_gains(state["literature_review"], source):
+        notes = [str(critique.get("feedback") or "")] if is_valid is False else []
+        critique["feedback"] = "\n".join([*notes, *wrong_gains]).strip()
+        is_valid = False
+
     critique_data = {
         "is_valid": is_valid,
         "score": critique.get("score"),

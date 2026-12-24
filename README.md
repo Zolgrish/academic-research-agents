@@ -42,8 +42,7 @@ academic-research-agents/
 │   ├── agents/
 │   │   ├── search_agent.py
 │   │   ├── analyzer_agent.py
-│   │   ├── synthesizer_agent.py
-│   │   └── critic_agent.py
+│   │   └── synthesizer_agent.py
 │   ├── graph/
 │   │   ├── state.py
 │   │   ├── nodes.py
@@ -99,7 +98,7 @@ The synthesizer agent combines multiple analyses into a coherent literature revi
 
 ### 5. Critique
 
-The critic agent checks the generated review for unsupported claims and citation issues.
+The critic checks the generated review for unsupported claims and citation issues.
 If issues are found, the system can loop back and revise the review.
 
 ### 6. Save to Knowledge Base
@@ -202,7 +201,7 @@ GROQ_API_KEY=your_groq_api_key
 
 * `OLLAMA_BASE_URL` controls the local Ollama endpoint.
 * `OLLAMA_MODEL` sets the main local LLM.
-* `GROQ_API_KEY` is used for optional Groq-based models.
+* `GROQ_API_KEY` is optional. With it, Groq models write, check and revise the review; without it, the local model does.
 
 ## Running the App
 

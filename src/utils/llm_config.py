@@ -49,7 +49,17 @@ backup_llm = (
     else primary_llm
 )
 
+# LLM phản biện: model 14B chạy máy nhà chê nhầm bài đúng và bỏ lọt lỗi thật khi bài có nhiều số liệu.
+# Groq miễn phí từ chối nếu câu trả lời có thể dài quá 1000 token.
+critic_llm = (
+    LLM(model=backup_llm.model, api_key=os.getenv("GROQ_API_KEY"), temperature=0.1, timeout=60, max_tokens=900)
+    if os.getenv("GROQ_API_KEY")
+    else primary_llm
+)
+
 def get_llm(tier: str = "primary") -> LLM:
+    if tier == "critic":
+        return critic_llm
     if tier == "backup":
         return backup_llm
     if tier == "creative":

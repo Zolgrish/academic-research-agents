@@ -13,7 +13,6 @@ from datetime import datetime
 
 from src.graph.state import ResearchState
 from src.agents.search_agent import create_search_agent
-from src.agents.critic_agent import critic_agent
 from src.tools.duckduckgo_tool import ddg_scholar_search
 from src.tools.pdf_parser_tool import download_pdf_tool, markdown_path_for, parse_pdf_tool, release_marker_vram
 from src.models.paper_analysis import PaperAnalysis
@@ -385,6 +384,51 @@ Output only JSON: {{"datasets": [], "baselines": [], "evaluation_metrics": []}}"
     return {}
 
 
+def _column_ranges(rows: List[str]) -> str:
+    """Tính sẵn giá trị thấp nhất, cao nhất mỗi cột: cả người viết lẫn critic đều đọc nhầm thứ hạng trong bảng số."""
+    number = r"(?<![\w.])\d+\.\d+(?!\w)"
+    parsed = []
+    for row in rows:
+        text = re.sub(r"±\s*[\d.]+|\[[\d, ]+\]", "", row.replace("|", " "))
+        if values := re.findall(number, text):
+            parsed.append((" ".join(re.split(number, text)[0].split()), values))
+    width = len(parsed[0][1]) if parsed else 0
+    if len(parsed) < 3 or any(len(values) != width or not label for label, values in parsed):
+        return ""
+    header = rows[0].strip("|").split("|")[1:]
+    names = header if len(header) == width and all(header) else [f"value {i}" for i in range(1, width + 1)]
+    ranges = []
+    for i, name in enumerate(names):
+        column = sorted(((values[i], label) for label, values in parsed), key=lambda item: float(item[0]))
+        ranges.append(f"{name}: {column[0][0]} ({column[0][1]}) to {column[-1][0]} ({column[-1][1]})")
+    return "Lowest and highest per column: " + "; ".join(ranges)
+
+
+def _result_tables(markdown: str, max_chars: int = 2000) -> str:
+    """Chép hai bảng kết quả đầu tiên, để người viết có số liệu thật thay vì tự suy ra.
+
+    Bảng kết quả là bảng có từ 15 số thập phân; giới hạn độ dài vì Groq miễn phí từ chối prompt dài.
+    """
+    text = re.sub(r"<[^>]+>|\*\*", "", markdown)
+    text = re.sub(r"\[((?:\\.|[^\]\\])*)\]\([^)]*\)", r"\1", text).replace("\\[", "[").replace("\\]", "]")
+    tables, captions = [], []
+    for match in re.finditer(r"(?:^[ \t]*\|.*(?:\n|\Z)){3,}", text, re.MULTILINE):
+        rows = [[cell.strip() for cell in row.strip().strip("|").split("|")] for row in match.group().strip().split("\n")]
+        rows = [f"|{'|'.join(row)}|" for row in rows if re.search(r"\w", "".join(row))]
+        table = "\n".join(rows)
+        nearby = [text[:match.start()].strip().split("\n")[-1].strip()[:300], text[match.end():].strip().split("\n")[0].strip()[:300]]
+        # Chú thích có thể nằm dưới bảng, khi đó dòng phía trên là chú thích của bảng trước
+        caption = next((line for line in nearby if re.match(r"\W*table\b", line, re.IGNORECASE) and line not in captions), "Table")
+        captions.append(caption)
+        if len(re.findall(r"\d\.\d", table)) < 15:
+            continue
+        if len("\n\n".join([*tables, caption, table])) <= max_chars:
+            tables.append(f"{caption}\n{table}\n{_column_ranges(rows)}".strip())
+        if len(tables) == 2:
+            break
+    return "\n\n".join(tables)
+
+
 def analyze_with_retry(md_path: str, topic: str, metadata: dict, max_retries: int = 3) -> dict:
     """Phân tích paper với retry + fallback JSON rescue + backup LLM."""
     from src.agents.analyzer_agent import create_analyzer_agent
@@ -531,6 +575,9 @@ def analyze_node(state: ResearchState) -> dict:
                     print(f"  [yellow]🗑️ Bỏ {field} không có trong paper: {dropped}[/]")
                     exp_setup[field] = [n for n in exp_setup[field] if n not in dropped]
 
+            # Bảng trong bài khảo sát là kết quả của người khác
+            analysis_dict['result_tables'] = _result_tables(markdown_text) if analysis_dict['paper_type'] == 'research' else ""
+
             analyses.append(analysis_dict)
             print(f"  [green]✅ Phân tích thành công![/]")
 
@@ -548,45 +595,51 @@ def analyze_node(state: ResearchState) -> dict:
 
     return {"analyses": analyses, "status": "completed"}
 
+def _retry_wait(error: Exception) -> float:
+    """Groq ghi rõ phải chờ bao nhiêu giây khi hết hạn mức của phút này; lỗi khác thì chờ 2 giây."""
+    match = re.search(r"try again in ([\d.]+)s", str(error))
+    return float(match.group(1)) + 1 if match else 2
+
+
 def critique_node(state: ResearchState) -> dict:
     """Node đánh giá chất lượng bài Literature Review"""
+    from src.utils.llm_config import get_llm
+
     print("\n[bold magenta]🧐 [Critic Node] Đang phản biện bài Literature Review...[/bold magenta]")
     
     # Lấy retry count hiện tại
     retry_count = state.get("retry_count", 0)
     
-    task = Task(
-        description=f"""
-        Review the following Literature Review and the original Source JSONs.
-        
-        [Source JSONs]:
-        {json.dumps(state['analyses'], indent=2, ensure_ascii=False)}
-        
-        [Literature Review]:
-        {state['literature_review']}
-        
-        Evaluate based on:
-        1. Citation Accuracy: Do [1], [2] correctly match the papers?
-        2. Hallucination Check: Are there claims not supported by the JSONs?
-        
-        Output ONLY a valid JSON object with this exact structure:
-        {{
-          "is_valid": true/false,
-          "score": 1-10,
-          "feedback": "Detailed feedback on what needs to be fixed. If is_valid is true, write 'No issues found'."
-        }}
-        """,
-        expected_output="A JSON object containing the critique.",
-        agent=critic_agent,
-    )
-    
+    prompt = f"""You are a strict peer reviewer. Check the Literature Review against the source facts it was written from.
+
+[Source facts]:
+{format_analyses_for_llm(state['analyses'])}
+
+[Literature Review]:
+{state['literature_review']}
+
+Evaluate based on:
+1. Citation Accuracy: Do [1], [2] correctly match the papers?
+2. Hallucination Check: Are there claims not supported by the source facts?
+3. Evidence rules the review had to follow:
+{_EVIDENCE_RULES}
+
+Output ONLY a valid JSON object with this exact structure:
+{{"is_valid": true/false, "score": 1-10, "feedback": "Final verdicts only, no reasoning: at most 5 issues, under 150 words, each quoting the wrong statement and the fact that contradicts it. If is_valid is true, write 'No issues found'."}}
+Set is_valid to false only for a wrong citation, a statement the source facts contradict, or a broken evidence rule. Ignore wording, rounding and statements that are merely less detailed than the source."""
+
     # Critic hỏng không được làm mất bài viết, cũng không được tính là đã duyệt
-    try:
-        result = Crew(agents=[critic_agent], tasks=[task], verbose=False).kickoff()
-        critique = _extract_json_from_text(str(result)) or {}
-        error = "Critic không trả về JSON có is_valid."
-    except Exception as e:
-        critique, error = {}, f"Critic gặp lỗi: {e}"
+    critique, error = {}, ""
+    for attempt in range(2):
+        try:
+            critique = _extract_json_from_text(get_llm("critic").call(prompt)) or {}
+            error = "Critic không trả về JSON có is_valid."
+            break
+        except Exception as e:
+            error = f"Critic gặp lỗi: {e}"
+            if attempt or "rate limit" not in str(e).lower():
+                break
+            time.sleep(_retry_wait(e))
 
     # True/False là kết luận của Critic, None là chưa kiểm chứng được
     is_valid = {"true": True, "false": False}.get(str(critique.get("is_valid")).lower())
@@ -621,7 +674,7 @@ def format_analyses_for_llm(analyses: List[dict]) -> str:
         exp_setup = analysis.get("experimental_setup", {})
 
         authors = metadata.get("authors", [])
-        authors_text = ", ".join(authors[:3]) if authors else "N/A"
+        authors_text = ", ".join(authors[:3]) + (", et al" if len(authors) > 3 else "") if authors else "N/A"
 
         limitations = critical.get("limitations", [])
         limitations_text = ", ".join(limitations) if limitations else "N/A"
@@ -646,13 +699,32 @@ Key Datasets: {datasets_text}
 Baselines: {baselines_text}
 Evaluation Metrics: {metrics_text}
 Key Findings: {key_findings.get('main_results', 'N/A')}
-Limitations: {limitations_text}
+Result Tables (copied from the paper):
+{analysis.get('result_tables') or 'N/A'}
+Possible Limitations (our own assessment, not stated by the authors): {limitations_text}
 Relevance Score: {analysis.get('relevance_score') or 'N/A'}/10
 """
 
     return text
 
 REPORTS_DIR = Path("data/reports")
+
+# Dùng chung cho người viết, người sửa và critic
+_EVIDENCE_RULES = """- Say that a method is better, faster, smaller or lower on a metric only if Key Findings or Result Tables show it for that metric and that baseline. Read the numbers first: for error, distance, time and memory, lower is better.
+- Report mixed results as mixed. Quote the numbers when they are given.
+- Never write "statistically significant" unless the source facts report a statistical test.
+- Possible Limitations are our own assessment. Write "a possible limitation of [2] is ...", never "the authors note" or "[2] acknowledges"."""
+
+
+def _reword_unbacked_claims(review: str, analyses: List[dict]) -> str:
+    """Sửa hai kiểu câu mà LLM vẫn viết dù prompt cấm: kiểm định thống kê không có, và gán nhận xét của mình cho tác giả."""
+    if "statistically significant" not in format_analyses_for_llm(analyses).lower():
+        review = re.sub(r"\bstatistically (significant)", r"\1", review, flags=re.IGNORECASE)
+    cited = r"\[\d+\](?:(?:, and|,| and) \[\d+\])*"
+    return re.sub(
+        rf"(?:\bboth )?(?:\bthe authors(?: of {cited})?|{cited}) (?:also |themselves |explicitly )?(?:note|acknowledge|concede|admit|caution)s?\b",
+        lambda match: "The analysis suggests" if match.group()[0] in "TB" else "the analysis suggests",
+        review, flags=re.IGNORECASE)
 
 
 def _with_references(review: str, analyses: List[dict]) -> str:
@@ -663,21 +735,23 @@ def _with_references(review: str, analyses: List[dict]) -> str:
         authors = ", ".join(meta["authors"][:3]) + (", et al" if len(meta["authors"]) > 3 else "")
         refs.append(f"[{i}] {authors}. {meta['title']}. {meta['year']}. arXiv:{analysis['arxiv_id']}.")
     body = re.split(r'(?im)^[#*\d.\s]*References[*:\s]*$', review)[0].rstrip()
-    return f"{body}\n\n## References\n\n" + "\n\n".join(refs) + "\n"
+    return f"{_reword_unbacked_claims(body, analyses)}\n\n## References\n\n" + "\n\n".join(refs) + "\n"
 
 
-def _write_review(task_description: str, expected_output: str) -> str:
-    """Gọi Groq, lỗi thì chuyển sang Ollama. Raise lỗi cuối cùng nếu cả hai đều hỏng."""
+def _write_review(task_description: str, expected_output: str, tiers=("creative", "primary")) -> str:
+    """Gọi lần lượt các LLM trong `tiers` (Groq rồi Ollama). Raise lỗi cuối cùng nếu tất cả đều hỏng."""
     from src.utils.llm_config import get_llm
 
     transient = ("ssl", "timeout", "connection", "502", "503", "504", "apierror", "handshake",
                  "rate limit", "temporarily unavailable", "gateway")
     last_error = None
-    for tier, name in (("creative", "Groq GPT-OSS 120B"), ("primary", "Ollama Qwen")):
+    for tier in tiers:
+        name = {"creative": "Groq GPT-OSS 120B", "primary": "Ollama Qwen"}[tier]
         for attempt in range(2):
             if attempt:
-                print(f"[yellow]⏳ Thử lại với {name}, đợi 2s...[/]")
-                time.sleep(2)
+                wait = _retry_wait(last_error)
+                print(f"[yellow]⏳ Thử lại với {name}, đợi {wait:.0f}s...[/]")
+                time.sleep(wait)
             try:
                 print(f"[cyan]🤖 Đang dùng {name}...[/]")
                 agent = create_synthesizer_agent(llm=get_llm(tier))
@@ -732,6 +806,7 @@ REQUIREMENTS (MUST FOLLOW STRICTLY):
 
 CRITICAL RULE:
 - DO NOT hallucinate or invent information. Only use the facts provided in the text above.
+{_EVIDENCE_RULES}
 - If a paper is a survey, its datasets are the benchmarks it evaluated or discussed.
 
 OUTPUT FORMAT:
@@ -787,21 +862,16 @@ def revise_node(state: ResearchState) -> dict:
             "error_message": "No source analyses are available to ground the revision.",
         }
 
-    analyses_json = json.dumps(analyses, indent=2, ensure_ascii=False)
     feedback_text = str(critique_result.get("feedback") or "No detailed feedback was provided.").strip()
-    critique_json = json.dumps(critique_result, indent=2, ensure_ascii=False)
 
     task_description = f"""
 You are revising an existing scholarly Literature Review about: "{topic}".
 
 SOURCE PAPER ANALYSES:
-{analyses_json}
+{format_analyses_for_llm(analyses)}
 
 CURRENT LITERATURE REVIEW:
-{current_review}
-
-CRITIC REPORT:
-{critique_json}
+{current_review.split("## References")[0]}
 
 CRITIC FEEDBACK:
 {feedback_text}
@@ -810,10 +880,11 @@ YOUR TASK:
 Revise the CURRENT LITERATURE REVIEW so that it resolves every issue identified by the Critic.
 
 REVISION REQUIREMENTS (MUST FOLLOW STRICTLY):
-1. Fix every issue explicitly identified in the Critic report and feedback.
+1. Fix every issue explicitly identified in the Critic feedback.
 2. Preserve correct content that does not need modification; do not rewrite sections gratuitously.
 3. Every factual claim must be supported by the SOURCE PAPER ANALYSES above.
 4. Do not invent facts, datasets, metrics, results, limitations, citations, or references.
+{_EVIDENCE_RULES}
 5. Keep citation numbering [1], [2], [3] aligned with the source-paper order above.
 6. Keep the complete Literature Review structure, including Introduction, Thematic Analysis,
    Comparison Table, Research Gaps, and Conclusion & Future Directions.
@@ -829,8 +900,10 @@ Return ONLY the revised Markdown Literature Review. Do not include conversationa
         "and every claim grounded in the supplied source analyses."
     )
 
+    # Có Groq thì không để model nhỏ viết lại bài của model lớn: thà giữ bản trước khi sửa
+    tiers = ("creative",) if os.getenv("GROQ_API_KEY") else ("primary",)
     try:
-        revised_review = _with_references(_write_review(task_description, expected_output), analyses)
+        revised_review = _with_references(_write_review(task_description, expected_output, tiers), analyses)
     except Exception as e:
         print("[red]❌ Không thể revise Literature Review sau khi thử tất cả LLM.[/]")
         return {"literature_review": current_review, "status": "revision_failed", "error_message": str(e)}

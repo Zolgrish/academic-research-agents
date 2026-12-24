@@ -23,7 +23,9 @@
 3. **[2026-12-24] Ollama is slow when Marker still holds VRAM**
    Do instead: call `release_marker_vram()` before any Ollama call. Check `size_vram` in `/api/ps`: about 11 GB is right, about 7 GB means Marker was not freed. Other GPU programs (an Android emulator) also slow it down; check `offloaded N/49 layers` in Ollama's `server.log` before comparing timings.
 4. **[2026-12-24] A Groq model name returns 404**
-   Do instead: list the current models with the Groq API before blaming the code; free models are retired often. The free tier allows about 7000 tokens per minute, so the backup model gets at most 18000 characters of a paper.
+   Do instead: list the current models with the Groq API before blaming the code; free models are retired often. The free tier allows about 7000 tokens per minute, so the backup model gets at most 18000 characters of a paper. "Request too large" counts the expected answer too: shorten the prompt or set `max_tokens`.
+5. **[2026-12-24] The local 14B model cannot fact-check a review that contains numbers**
+   Do instead: keep the critic on Groq (`get_llm("critic")`) and let code work out the ranking in tables (`_column_ranges`). Before changing the critic prompt, try it on one review with known errors and one correct review.
 
 ## Shell & Command Reliability
 1. **[2026-12-24] Marker import hangs forever on Windows**

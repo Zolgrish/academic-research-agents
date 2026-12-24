@@ -365,6 +365,35 @@ class AnalyzeTest(unittest.TestCase):
         self.assertLess(len(asked[0]), 14000)
         self.assertEqual(a["experimental_setup"]["datasets"], ["SQuAD"])
 
+    def test_result_tables_are_copied_from_the_paper(self):
+        def table(name, start, rows=5):
+            return f"| Method | DSC | HD |\n|---|---|---|\n" + "\n".join(f"| {name}{i} [\\[8\\]](#page-1) | **{start + i}.21** | {i}.02 |  " + f"{i}.55 |" for i in range(rows))
+        paper = "\n\n".join(["# Title", "Table 1: Data sizes", "| Set | Size |\n|---|---|\n| A | 1.5 |", "<span id=\"p\"></span>Table 2: Results on Synapse", table("Net", 80),
+                              table("Second", 60), table("Third", 40), "Text."])
+        a = self.analyze(analysis_json(), text=paper)["analyses"][0]
+        self.assertTrue(a["result_tables"].startswith("Table 2: Results on Synapse\n|Method|DSC|HD|\n|Net0 [8]|80.21|0.02|0.55|\n"), a["result_tables"])
+        self.assertIn("Second4", a["result_tables"])
+        self.assertNotIn("Third", a["result_tables"])
+        self.assertNotIn("Set", a["result_tables"])
+        self.assertIn("|Net0 [8]|80.21|0.02|0.55|", nodes.format_analyses_for_llm([a]))
+        # Có paper đặt chú thích dưới bảng: không gắn chú thích của bảng trước cho bảng sau
+        below = "\n\n".join([table("Net", 80), "Table 1: On Synapse", table("Second", 60), "Table 2: On ACDC"])
+        self.assertEqual([line for line in nodes._result_tables(below).split("\n") if "Table" in line], ["Table 1: On Synapse", "Table 2: On ACDC"])
+        # Bảng trong bài khảo sát là kết quả của người khác; bảng quá dài làm Groq từ chối prompt
+        self.assertEqual(self.analyze(analysis_json(paper_type="survey"), text=paper)["analyses"][0]["result_tables"], "")
+        self.assertEqual(self.analyze(analysis_json(), text=table("Net", 10, rows=200))["analyses"][0]["result_tables"], "")
+
+    def test_best_values_of_a_table_are_worked_out_by_code(self):
+        # Bảng thật hay bị dồn nhiều số vào một ô, nên chỉ dựa vào thứ tự các số trong hàng
+        merged = ["|Methods||DSC HD|", "|UNet [1]||76.85 39.70 ± 1.25|", "|Swin2.5 [12] 79.13 21.55|||", "|Ours||82.21 27.02|"]
+        self.assertEqual(nodes._column_ranges(merged),
+                         "Lowest and highest per column: value 1: 76.85 (UNet) to 82.21 (Ours); value 2: 21.55 (Swin2.5) to 39.70 (UNet)")
+        named = ["|Method|DSC|HD|", "|A|1.5|3.5|", "|B|2.5|2.5|", "|C|0.5|9.5|"]
+        self.assertIn("HD: 2.5 (B) to 9.5 (C)", nodes._column_ranges(named))
+        # Hàng thiếu số thì không biết số nào thuộc cột nào: không đoán
+        self.assertEqual(nodes._column_ranges([*named, "|D|1.5|-|"]), "")
+        self.assertEqual(nodes._column_ranges([*named, "||1.5|2.5|"]), "")
+
     def test_paper_is_kept_when_the_names_cannot_be_read(self):
         asked = []
         a = self.analyze(analysis_json(), names=RuntimeError("timed out"), asked=asked)["analyses"][0]
@@ -462,7 +491,7 @@ class KnowledgeBaseTest(unittest.TestCase):
 class CritiqueTest(unittest.TestCase):
     def critique(self, answer, retry_count=0):
         state = {"analyses": [], "literature_review": "draft", "retry_count": retry_count}
-        with patch.object(nodes, "Crew", fake_crew(answer)):
+        with patch.object(type(get_llm()), "call", side_effect=[answer]):
             out = nodes.critique_node(state)
         return out["critique_result"], workflow.check_critique_status({**state, **out})
 
@@ -482,6 +511,22 @@ class CritiqueTest(unittest.TestCase):
         result, route = self.critique('{"is_valid": true, "score": 9, "feedback": "No issues found"}')
         self.assertTrue(result["is_valid"])
         self.assertEqual(route, "end")
+
+
+    def test_critic_reads_the_same_source_as_the_writer(self):
+        analyses = [{"metadata": {"title": "Token Graphs"}, "critical_analysis": {"limitations": ["Needs tuning"]}, "result_tables": "|Net|80.21|"}]
+        with patch.object(type(get_llm()), "call", return_value="{}") as call:
+            nodes.critique_node({"analyses": analyses, "literature_review": "draft"})
+        prompt = call.call_args.args[0]
+        self.assertIn(nodes.format_analyses_for_llm(analyses), prompt)
+        self.assertIn("not stated by the authors): Needs tuning", prompt)
+
+    def test_critic_waits_as_long_as_groq_asks(self):
+        busy = RuntimeError("RateLimitError: Rate limit reached. Please try again in 12.24s. Need more tokens?")
+        with patch.object(type(get_llm()), "call", side_effect=[busy, '{"is_valid": true, "score": 9}']), patch.object(nodes.time, "sleep") as sleep:
+            out = nodes.critique_node({"analyses": [], "literature_review": "draft"})
+        self.assertTrue(out["critique_result"]["is_valid"])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [13.24])
 
 
 class ReviewTest(unittest.TestCase):
@@ -506,6 +551,18 @@ class ReviewTest(unittest.TestCase):
                 state, _ = self.run_nodes(f"# Review\nAs [1] shows.\n\n{tail}", f"# Revised\n\n{tail}")
                 self.assertEqual(state["literature_review"], f"# Revised\n\n{self.REFS}")
 
+    def test_claims_the_source_cannot_back_are_reworded(self):
+        draft = ("GLoG gives statistically significant Dice improvements, yet the authors note a possible limitation: tuning. "
+                 "Both [2] and [3] acknowledge that tuning matters. The authors of [1] also caution that data is scarce. "
+                 "The authors propose a filter and note its cost.")
+        fixed = ("GLoG gives significant Dice improvements, yet the analysis suggests a possible limitation: tuning. "
+                 "The analysis suggests that tuning matters. The analysis suggests that data is scarce. "
+                 "The authors propose a filter and note its cost.")
+        state, _ = self.run_nodes(draft, draft)
+        self.assertEqual(state["literature_review"], f"{fixed}\n\n{self.REFS}")
+        tested = [{**self.ANALYSES[0], "key_findings": {"main_results": "A gain that is statistically significant (p < 0.05)."}}]
+        self.assertIn("statistically significant Dice", nodes._with_references(draft, tested))
+
     def test_revision_updates_the_report_of_the_same_run(self):
         state, files = self.run_nodes("# Draft", "# Revised")
         self.assertEqual(list(files.values()), [state["literature_review"]])
@@ -526,6 +583,13 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(state["status"], "revision_failed")
         self.assertIn("# Draft", state["literature_review"])
         self.assertEqual(list(files.values()), [state["literature_review"]])
+
+    def test_small_model_never_rewrites_the_review_of_the_large_one(self):
+        for key, tiers in (("key", ["creative"] * 2), ("", ["primary"] * 2)):
+            with self.subTest(key), patch.dict(nodes.os.environ, GROQ_API_KEY=key), patch("src.utils.llm_config.get_llm", side_effect=get_llm) as chosen:
+                state, _ = self.run_nodes("# Draft", RuntimeError("Rate limit reached"))
+                self.assertEqual([call.args[0] for call in chosen.call_args_list if call.args][-2:], tiers)
+                self.assertIn("# Draft", state["literature_review"])
 
     def test_failed_synthesis_is_reported(self):
         state, files = self.run_nodes(RuntimeError("groq down"))

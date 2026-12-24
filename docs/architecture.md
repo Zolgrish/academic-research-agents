@@ -86,8 +86,8 @@ Extracts structured information from each paper and converts it into a standardi
 ### Synthesizer Agent
 Combines multiple paper analyses into a coherent literature review.
 
-### Critic Agent
-Checks the generated synthesis for weak claims, missing support, or low-quality output, then triggers revision if needed.
+### Critic
+A single LLM call in `critique_node`. Checks the generated synthesis for weak claims, missing support, or low-quality output, then triggers revision if needed.
 
 ### Architectural benefit
 Each agent has one clear responsibility, which aligns with single-responsibility design and helps control prompt scope.
@@ -180,7 +180,7 @@ The analyzer agent extracts structured research information from each parsed pap
 The synthesizer agent combines the analyses into a review draft.
 
 ### Step 7: Critique
-The critic agent checks the draft for unsupported or weak statements.
+The critic checks the draft for unsupported or weak statements.
 
 ### Step 8: Revision loop
 If the critique detects issues, the workflow revises the synthesis.

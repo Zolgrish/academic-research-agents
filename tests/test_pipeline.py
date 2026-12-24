@@ -332,6 +332,16 @@ class KnowledgeBaseTest(unittest.TestCase):
         self.assertEqual(sorted(m["title"] for m in collection.get()["metadatas"]), ["2401.00001", "2401.00002"])
 
 
+    def test_embeddings_stay_off_the_gpu(self):
+        with patch("ollama.Client.embed", return_value={"embeddings": [[1.0, 2.0]]}) as embed, \
+                patch.object(kb.chromadb, "PersistentClient") as client:
+            kb.get_chroma_collection()
+            embed_text = client.return_value.get_or_create_collection.call_args.kwargs["embedding_function"]
+            self.assertEqual([list(v) for v in embed_text(["graph"])], [[1.0, 2.0]])
+        self.assertEqual(embed.call_args.kwargs["options"], {"num_gpu": 0})
+        self.assertEqual(embed_text.name(), "ollama")  # đổi tên là Chroma từ chối mở database cũ
+
+
 class CritiqueTest(unittest.TestCase):
     def critique(self, answer, retry_count=0):
         state = {"analyses": [], "literature_review": "draft", "retry_count": retry_count}
@@ -412,7 +422,7 @@ class SettingsTest(unittest.TestCase):
     def test_ollama_address_and_model_come_from_the_env(self):
         code = ("import httpx, src.utils.knowledge_base as kb, src.graph.nodes as n; calls = [];"
                 "httpx.post = lambda url, json, **k: calls.append((url, json['model'])); n.time.sleep = lambda s: None;"
-                "kb.OllamaEmbeddingFunction = lambda url, **k: calls.append(url);"
+                "kb.CpuOllamaEmbedding = lambda url, **k: calls.append(url);"
                 "kb.chromadb.PersistentClient = lambda **k: SimpleNamespace(get_or_create_collection=lambda **k: None);"
                 "n.release_ollama_vram(); kb.get_chroma_collection(); sys.stderr.write(repr(calls))")
         with tempfile.TemporaryDirectory() as tmp:

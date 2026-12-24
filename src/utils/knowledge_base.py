@@ -11,9 +11,16 @@ from src.utils.llm_config import OLLAMA_BASE
 CHROMA_PERSIST_DIR = Path("data/chroma_db")
 COLLECTION_NAME = "academic_papers"
 
+class CpuOllamaEmbedding(OllamaEmbeddingFunction):
+    """Tạo vector trên CPU: chạy trên GPU sẽ đẩy LLM ra, mỗi lần nạp lại mất khoảng 8 giây."""
+
+    def __call__(self, input):
+        return self._client.embed(model=self.model_name, input=input, options={"num_gpu": 0})["embeddings"]
+
+
 def get_chroma_collection():
     """Khởi tạo ChromaDB Client và Collection"""
-    ollama_ef = OllamaEmbeddingFunction(
+    ollama_ef = CpuOllamaEmbedding(
         url=f"{OLLAMA_BASE}/api/embeddings",
         model_name="nomic-embed-text",
     )

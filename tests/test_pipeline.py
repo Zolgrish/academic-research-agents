@@ -271,13 +271,21 @@ class SectionTest(unittest.TestCase):
 class AnalyzeTest(unittest.TestCase):
     META = {"title": "Token Graphs", "authors": ["Susan Zhang", "Vincent Küttler"], "year": 2026, "venue": "arXiv"}
 
-    def analyze(self, answer, text="Token Graphs. We evaluate on HotPotQA with BM25 and research data.", metadata=META, prompts=None):
+    def analyze(self, answer, text="Token Graphs. We evaluate on HotPotQA with BM25 and research data.", metadata=META, prompts=None, names=None, asked=None):
+        """names: câu trả lời của lượt hỏi riêng về dataset, baseline và metric."""
+        def ask(_llm, prompt):
+            if asked is not None:
+                asked.append(prompt)
+            if isinstance(names, Exception):
+                raise names
+            return json.dumps(names or {})
         with tempfile.TemporaryDirectory() as tmp:
             md = Path(tmp) / "2606.30093_ab.md"
             md.write_text(text + "\n\n" + "Filler sentence without any name. " * 10, encoding="utf-8")
             saved = []
             with patch.object(nodes, "Crew", fake_crew(answer, prompts)), patch.object(nodes.time, "sleep"), \
-                    patch.object(nodes, "release_ollama_vram"), patch.object(nodes, "save_paper_to_db", saved.append):
+                    patch.object(nodes, "release_ollama_vram"), patch.object(nodes, "save_paper_to_db", saved.append), \
+                    patch.object(type(get_llm()), "call", ask):
                 out = nodes.analyze_node({
                     "topic": "quantum chemistry", "markdown_paths": [str(md)],
                     "search_results": [{"arxiv_id": "2606.30093", "metadata": metadata}],
@@ -306,7 +314,7 @@ class AnalyzeTest(unittest.TestCase):
 
     def test_names_missing_from_the_paper_are_dropped(self):
         setup = {"datasets": ["WikiSQL", "HotpotQA (distractor)"], "baselines": ["DPR", "BM25"], "evaluation_metrics": ["Exact Match (EM)"]}
-        a = self.analyze(analysis_json(experimental_setup=setup))["analyses"][0]
+        a = self.analyze(analysis_json(), names=setup)["analyses"][0]
         self.assertEqual(a["experimental_setup"], {"datasets": ["HotpotQA (distractor)"], "baselines": ["BM25"], "evaluation_metrics": []})
 
     def test_name_matching(self):
@@ -318,9 +326,15 @@ class AnalyzeTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(nodes._is_mentioned(name, paper), expected)
 
+    def test_answer_with_latex_backslashes_is_read(self):
+        for raw, expected in ((r'{"a": "\(\mathcal{K}\)"}', r"\(\mathcal{K}\)"), (r'{"a": "\\alpha \% \"x\"\n"}', '\\alpha \\% "x"\n')):
+            with self.subTest(raw):
+                self.assertEqual(nodes._extract_json_from_text(raw), {"a": expected})
+        self.assertFalse(nodes._is_mentioned(r"\(\mathcal{K}\)", nodes._normalize_name(r"Let \(\mathcal{K}\) be a dataset.")))
+
     def test_names_given_as_one_string_are_split(self):
-        setup = {"datasets": "HotpotQA, WikiSQL", "baselines": "BM25 baseline", "evaluation_metrics": []}
-        a = self.analyze(analysis_json(experimental_setup=setup))["analyses"][0]
+        setup = {"datasets": "HotpotQA, WikiSQL, HotpotQA", "baselines": "BM25 baseline", "evaluation_metrics": []}
+        a = self.analyze(analysis_json(), names=setup)["analyses"][0]
         self.assertEqual(a["experimental_setup"], {"datasets": ["HotpotQA"], "baselines": ["BM25 baseline"], "evaluation_metrics": []})
 
     def test_a_sentence_given_instead_of_a_list_stays_whole(self):
@@ -336,8 +350,26 @@ class AnalyzeTest(unittest.TestCase):
     def test_survey_names_are_not_added_or_removed_by_guesswork(self):
         text = "Cora, Citeseer and PubMed. High-precision data for ARC."
         setup = {"datasets": ["Cora", "Citeseer", "PubMed"], "baselines": [], "evaluation_metrics": []}
-        a = self.analyze(analysis_json(paper_type="survey", experimental_setup=setup), text=text)["analyses"][0]
+        a = self.analyze(analysis_json(paper_type="survey"), text=text, names=setup)["analyses"][0]
         self.assertEqual(a["experimental_setup"], setup)
+
+    def test_names_are_read_from_parts_the_analysis_does_not_see(self):
+        # Paper bị cắt còn 36000 ký tự, bảng kết quả ở cuối thường bị mất
+        filler = "\n\n".join(f"# Part {i}\n\n" + "Plain words about graphs. " * 400 for i in range(12))
+        paper = f"# Title\n\n{filler}\n\n# Appendix\n\nThe benchmark datasets are HotpotQA and SQuAD.\n\n# References\n\n[1] Kim. The TriviaQA benchmark dataset."
+        prompts, asked = [], []
+        a = self.analyze(analysis_json(), text=paper, prompts=prompts, asked=asked, names={"datasets": ["SQuAD"]})["analyses"][0]
+        self.assertNotIn("SQuAD", prompts[0])
+        self.assertIn("The benchmark datasets are HotpotQA and SQuAD.", asked[0])
+        self.assertNotIn("TriviaQA", asked[0])
+        self.assertLess(len(asked[0]), 14000)
+        self.assertEqual(a["experimental_setup"]["datasets"], ["SQuAD"])
+
+    def test_paper_is_kept_when_the_names_cannot_be_read(self):
+        asked = []
+        a = self.analyze(analysis_json(), names=RuntimeError("timed out"), asked=asked)["analyses"][0]
+        self.assertEqual(len(asked), 2)  # Ollama rồi Groq
+        self.assertEqual(a["experimental_setup"], {"datasets": [], "baselines": [], "evaluation_metrics": []})
 
     def test_review_in_the_title_does_not_make_a_survey(self):
         a = self.analyze(analysis_json(), metadata={**self.META, "title": "Automated Peer Review Generation"})["analyses"][0]

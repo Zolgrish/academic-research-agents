@@ -17,7 +17,7 @@ from src.agents.critic_agent import critic_agent
 from src.tools.duckduckgo_tool import ddg_scholar_search
 from src.tools.pdf_parser_tool import download_pdf_tool, markdown_path_for, parse_pdf_tool, release_marker_vram
 from src.models.paper_analysis import PaperAnalysis
-from src.tools.paper_reader_tool import extract_metadata, read_paper_sections
+from src.tools.paper_reader_tool import _normalize_heading, extract_metadata, extract_sections, read_paper_sections
 from src.agents.synthesizer_agent import create_synthesizer_agent
 from src.utils.knowledge_base import save_paper_to_db
 from src.utils.llm_config import OLLAMA_BASE, OLLAMA_MODEL
@@ -58,6 +58,8 @@ def _extract_json_from_text(text: str):
     fixed = json_str
     fixed = fixed.replace("```json", "").replace("```", "")
     fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
+    # Công thức chép từ paper như \(\mathcal{K}\) có dấu \ đơn, sai cú pháp JSON
+    fixed = re.sub(r'\\(["\\/bfnrtu])|\\', lambda m: m.group(0) if m.group(1) else r"\\", fixed)
 
     try:
         return json.loads(fixed)
@@ -145,7 +147,7 @@ def _sanitize_analysis(parsed_json: dict, metadata: dict) -> dict:
     experiment = parsed_json['experimental_setup']
     for field in ['datasets', 'baselines', 'evaluation_metrics']:
         names = experiment.get(field)
-        experiment[field] = clean_list(names.split(',') if isinstance(names, str) else names)
+        experiment[field] = list(dict.fromkeys(clean_list(names.split(',') if isinstance(names, str) else names)))
 
     for score_field in ['relevance_score', 'novelty_score']:
         try:
@@ -169,6 +171,8 @@ def _is_mentioned(name: str, normalized_text: str) -> bool:
     """Tên (hoặc phần viết tắt trong ngoặc) có thật sự xuất hiện trong paper không."""
     # shortcut: không phân biệt hoa thường, "MATH" vẫn khớp chữ "math"; sửa khi gặp tên sai kiểu này
     variants = [re.sub(r'\([^)]*\)', ' ', name), *re.findall(r'\((\w*[A-Z]\w*[A-Z]\w*)\)', name)]
+    if "\\" in name:  # công thức LaTeX, không phải tên
+        return False
     # Phải có chữ cái: "dataset 1" chép từ prompt chỉ còn "1", paper nào cũng có
     return any(re.search('[a-z]', v) and v in normalized_text for v in map(_normalize_name, variants))
 
@@ -312,11 +316,6 @@ Example of the expected JSON format (DO NOT copy these placeholder words into ou
     "key_components": ["component 1", "component 2"],
     "technical_details": "string"
   },
-  "experimental_setup": {
-    "datasets": ["dataset 1"],
-    "baselines": ["baseline 1"],
-    "evaluation_metrics": ["metric 1"]
-  },
   "key_findings": {
     "main_results": "string",
     "conclusions": "string"
@@ -331,6 +330,60 @@ Example of the expected JSON format (DO NOT copy these placeholder words into ou
   "one_sentence_summary": "string"
 }
 """
+
+def _evaluation_passages(markdown: str, max_chars: int = 12000) -> str:
+    """Các đoạn nói nhiều nhất về dataset và cách đánh giá, lấy từ toàn bộ paper."""
+    chunks = []
+    for heading, text in (extract_sections(markdown) or {"": markdown}).items():
+        if _normalize_heading(heading).lower() in ("references", "bibliography"):
+            continue
+        chunk = ""
+        for line in text.split("\n"):  # cắt theo dòng để không làm đứt tên
+            chunk += line + "\n"
+            if len(chunk) > 1000:
+                chunks.append(chunk)
+                chunk = ""
+        chunks.append(chunk)
+
+    words = r"\b(?:datasets?|benchmarks?|corpus|corpora|metrics?|baselines?|evaluat\w+)\b"
+    picked, total = [], 0
+    for i in sorted(range(len(chunks)), key=lambda i: -len(re.findall(words, chunks[i], re.IGNORECASE))):
+        if total + len(chunks[i]) <= max_chars:
+            picked.append(i)
+            total += len(chunks[i])
+    return "\n...\n".join(chunks[i] for i in sorted(picked))
+
+
+def _extract_names(markdown: str) -> dict:
+    """Hỏi riêng tên dataset, baseline, metric.
+
+    Hỏi chung với phần phân tích thì model hay trả danh sách trống, và paper dài bị cắt mất bảng kết quả.
+    """
+    from src.utils.llm_config import get_llm
+
+    prompt = f"""These are passages from one academic paper.
+
+=== PASSAGES START ===
+{_evaluation_passages(markdown)}
+=== PASSAGES END ===
+
+List the names the passages mention:
+- datasets: datasets, benchmarks and corpora used for training or evaluation, or discussed if the paper is a survey. Not models, not methods.
+- baselines: other methods or systems the paper compares with.
+- evaluation_metrics: every measure the results are reported in, including quality scores, rates, speed and cost.
+Copy every name exactly as written. Never add a name that is not in the passages. Use [] only if the passages name none.
+Output only JSON: {{"datasets": [], "baselines": [], "evaluation_metrics": []}}"""
+
+    for tier in ("primary", "backup"):
+        try:
+            names = _extract_json_from_text(get_llm(tier).call(prompt))
+            if isinstance(names, dict):
+                return names
+            print(f"  [yellow]⚠️ LLM {tier} trả danh sách dataset/metric không đọc được[/]")
+        except Exception as e:
+            print(f"  [yellow]⚠️ LLM {tier} không đọc được dataset/metric: {str(e)[:120]}[/]")
+    return {}
+
 
 def analyze_with_retry(md_path: str, topic: str, metadata: dict, max_retries: int = 3) -> dict:
     """Phân tích paper với retry + fallback JSON rescue + backup LLM."""
@@ -384,8 +437,7 @@ CRITICAL RULES:
 
 CRITICAL CONTENT EXTRACTION RULES (MUST FOLLOW):
 1. For `methodology.core_method`: If the paper is a survey, `core_method` MUST describe the specific taxonomy, framework, or categorization system proposed (e.g., "A taxonomy categorizing RAG into Naive, Advanced, and Modular paradigms"). DO NOT just write "Survey".
-2. For `experimental_setup`: extract the datasets, baselines and metrics the paper names. Look carefully in the results and experimental setup sections. Copy names exactly as written in the paper; never list a name that is not in the paper text.
-3. If a field is truly not applicable (e.g., a survey has no experiments), use an empty array [].
+2. If a list field is truly not applicable, use an empty array [].
 
 {_ANALYZER_SCHEMA_HINT}
 
@@ -425,6 +477,7 @@ SCORING:
             if not isinstance(parsed_json, dict):
                 raise ValueError("Invalid response from LLM call - None or empty.")
 
+            parsed_json['experimental_setup'] = _extract_names(Path(md_path).read_text(encoding='utf-8'))
             parsed_json = _sanitize_analysis(parsed_json, metadata)
             if (parsed_json['research_problem']['problem_statement']
                     == parsed_json['methodology']['core_method']

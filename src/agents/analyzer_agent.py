@@ -12,12 +12,7 @@ CRITICAL EXTRACTION RULES:
 
 1. Survey Papers
 If the paper is a survey/review/overview/taxonomy, scan ALL available text, including review sections,
-benchmark discussions, comparison tables, appendices, and summaries, and extract every benchmark,
-dataset, baseline system, and evaluation metric it names.
-
-2. Only names from the paper
-- Every dataset, baseline, and metric MUST appear literally in the paper text.
-- If the paper names none, return an empty list. An empty list is correct; a guessed name is an error.
+benchmark discussions, comparison tables, appendices, and summaries.
 """
 
 ANALYZER_GOAL = """Analyze the provided academic paper and extract comprehensive structured information.

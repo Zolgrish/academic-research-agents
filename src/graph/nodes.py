@@ -406,7 +406,8 @@ def _column_ranges(rows: List[str]) -> str:
         if values := re.findall(number, text):
             parsed.append((" ".join(re.split(number, text)[0].split()), values))
     width = len(parsed[0][1]) if parsed else 0
-    if len(parsed) < 3 or any(len(values) != width or not label for label, values in parsed):
+    # Có số ngay ở hàng tiêu đề là bảng xoay ngang: mỗi hàng là một chỉ số khác nhau
+    if len(parsed) < 3 or re.search(number, rows[0]) or any(len(values) != width or not label for label, values in parsed):
         return ""
     header = rows[0].strip("|").split("|")[1:]
     names = header if len(header) == width and all(header) else [f"value {i}" for i in range(1, width + 1)]
@@ -587,8 +588,11 @@ def analyze_node(state: ResearchState) -> dict:
             # LLM hay chép tên dataset/metric từ prompt hoặc tự nhớ: chỉ giữ tên có trong paper
             exp_setup = analysis_dict['experimental_setup']
             normalized_text = _normalize_name(markdown_text)
+            # Dataset chỉ có trong mục Related Work (gồm cả mục con 2.1, 2.2) là của bài khác
+            own_text = _normalize_name(re.sub(r"(?ims)^#+[^\n]*\brelated works?\W*$.*?(?=^#+ (?!\W*(?:<[^>]+>\W*)*\d+\.\d)|\Z)", "", markdown_text))
             for field in ['datasets', 'baselines', 'evaluation_metrics']:
-                dropped = [n for n in exp_setup[field] if not _is_mentioned(n, normalized_text)]
+                source_text = own_text if field == 'datasets' else normalized_text
+                dropped = [n for n in exp_setup[field] if not _is_mentioned(n, source_text)]
                 if dropped:
                     print(f"  [yellow]🗑️ Bỏ {field} không có trong paper: {dropped}[/]")
                     exp_setup[field] = [n for n in exp_setup[field] if n not in dropped]
@@ -759,7 +763,8 @@ _EVIDENCE_RULES = """- Say that a method is better, faster, smaller or lower on 
 - Report mixed results as mixed. Quote the numbers when they are given. If another method clearly beats the paper's own method in a Result Table, name that method and its number.
 - Never write "statistically significant" unless the source facts report a statistical test.
 - Possible Limitations are our own assessment. Write "a possible limitation of [2] is ...", never "the authors note" or "[2] acknowledges".
-- The source facts are only a summary of each paper. Never state that a paper does not test, consider, report or address something; the full paper may do it."""
+- The source facts are only a summary of each paper. Never state that a paper does not test, consider, report or address something; the full paper may do it.
+- The Strongest Competitor column names the best rival method from other work in the paper's Result Tables, with its number next to the number of the paper's own method. It may win or lose. The original, unmodified model (often called "Baseline") and variants of the paper's own method are not competitors. Write "not given" if the tables show no rival method."""
 
 
 def _reword_unbacked_claims(review: str, analyses: List[dict]) -> str:
@@ -844,7 +849,7 @@ Write a comprehensive, deep, and scholarly Literature Review in Markdown format.
 REQUIREMENTS (MUST FOLLOW STRICTLY):
 1. **Introduction**: Introduce the topic, the importance of the reviewed papers, and the scope of the review.
 2. **Thematic Analysis**: DO NOT just summarize each paper one by one. Group the papers by themes, methodologies, or evolution of the field. Compare and contrast their approaches in at least 2-3 detailed paragraphs.
-3. **Comparison Table**: Create a Markdown table comparing the papers (Columns: Paper, Year, Core Method, Key Datasets, Main Results, Strongest Competitor). Strongest Competitor is the best other method in the paper's Result Tables, with its number next to the number of the paper's own method, even when the competitor wins. Write "not given" if there is no such table.
+3. **Comparison Table**: Create a Markdown table comparing the papers (Columns: Paper, Year, Core Method, Key Datasets, Main Results, Strongest Competitor).
 4. **Research Gaps**: Identify 3 specific, critical research gaps based on the limitations of these papers. Use bullet points. Each gap has three parts: "A possible limitation of [n] is ...", why it matters, and an open question. Do not write what the papers leave out ("none of the papers ...", "[n] does not ...").
 5. **Conclusion & Future Directions**: Summarize the current state of the art. Provide 3 specific, actionable recommendations for future research based on the identified gaps.
 6. **Citations**: Use bracketed numbers [1], [2], [3] to cite the papers corresponding to their order in the input.
@@ -910,11 +915,12 @@ def revise_node(state: ResearchState) -> dict:
 
     feedback_text = str(critique_result.get("feedback") or "No detailed feedback was provided.").strip()
 
-    task_description = f"""
+    def task_description(sources):
+        return f"""
 You are revising an existing scholarly Literature Review about: "{topic}".
 
 SOURCE PAPER ANALYSES:
-{format_analyses_for_llm(analyses)}
+{format_analyses_for_llm(sources)}
 
 CURRENT LITERATURE REVIEW:
 {current_review.split("## References")[0]}
@@ -949,9 +955,18 @@ Return ONLY the revised Markdown Literature Review. Do not include conversationa
     # Có Groq thì không để model nhỏ viết lại bài của model lớn: thà giữ bản trước khi sửa
     tiers = ("creative",) if os.getenv("GROQ_API_KEY") else ("primary",)
     try:
-        revised_review = _with_references(_write_review(task_description, expected_output, tiers), analyses)
+        try:
+            text = _write_review(task_description(analyses), expected_output, tiers)
+        except Exception as e:
+            if "request too large" not in str(e).lower():
+                raise
+            # Groq cộng thêm 400-2400 token tùy lúc nên không tính trước được; góp ý của Critic đã ghi số đúng
+            print("[yellow]✂️ Prompt quá dài với Groq, gửi lại không kèm bảng số...[/]")
+            note = "Left out to save space. Keep every number of the current review that the Critic does not object to."
+            text = _write_review(task_description([{**a, "result_tables": note} for a in analyses]), expected_output, tiers)
+        revised_review = _with_references(text, analyses)
     except Exception as e:
-        print("[red]❌ Không thể revise Literature Review sau khi thử tất cả LLM.[/]")
+        print("[red]❌ Không thể revise Literature Review sau khi thử tất cả LLM.[/]", e)
         return {"literature_review": current_review, "status": "revision_failed", "error_message": str(e)}
 
     _save_review(revised_review, Path(state["report_path"]))

@@ -17,7 +17,7 @@ def review_warning(state: dict) -> str:
     """Lý do chưa nên tin hẳn bài review; rỗng nếu Critic đã duyệt."""
     critique = state.get("critique_result") or {}
     if state.get("status") == "revision_failed":
-        reason = f"Không sửa được bài theo góp ý của Critic ({state.get('error_message')}). Đây là bản trước khi sửa."
+        reason = "Không sửa được bài theo góp ý của Critic (lỗi chi tiết ở cửa sổ terminal). Đây là bản trước khi sửa."
     elif critique.get("is_valid") is None:
         reason = "Bài viết chưa được kiểm chứng."
     elif not critique["is_valid"]:

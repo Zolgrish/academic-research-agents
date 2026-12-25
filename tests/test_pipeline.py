@@ -317,6 +317,13 @@ class AnalyzeTest(unittest.TestCase):
         a = self.analyze(analysis_json(), names=setup)["analyses"][0]
         self.assertEqual(a["experimental_setup"], {"datasets": ["HotpotQA (distractor)"], "baselines": ["BM25"], "evaluation_metrics": []})
 
+    def test_dataset_of_related_work_only_is_dropped(self):
+        paper = ("# T\n\n# 1. Introduction\nWe use GSM8K.\n\n## <span id=\"p\"></span>**2. Related Works**\nOthers train on JFT.\n\n## 2.1. More\nAnd on C4.\n\n"
+                 "# 3. Results\nWe beat BM25 on HotpotQA.\n\n# References\n[1] X.")
+        setup = {"datasets": ["GSM8K", "JFT", "C4", "HotpotQA"], "baselines": ["BM25"], "evaluation_metrics": []}
+        a = self.analyze(analysis_json(), text=paper, names=setup)["analyses"][0]
+        self.assertEqual(a["experimental_setup"], {**setup, "datasets": ["GSM8K", "HotpotQA"]})
+
     def test_name_matching(self):
         paper = nodes._normalize_name("Table 1: Recall, R@5 and Exact Match on dataset 1 of HotPotQA and open research data. MS MARCO.")
         for name, expected in {
@@ -396,6 +403,8 @@ class AnalyzeTest(unittest.TestCase):
         self.assertIn("HD: 2.5 (B) to 9.5 (C)", nodes._column_ranges(named))
         speed = ["|Models|EN-DE|", "|Base|1.0x|", "|SpecDec(k=25)|5.1X|", "|Ours|4.7×|"]
         self.assertIn("EN-DE: 1.0 (Base) to 5.1 (SpecDec(k=25))", nodes._column_ranges(speed))
+        # Bảng xoay ngang: mỗi hàng là một chỉ số, so theo cột là vô nghĩa
+        self.assertEqual(nodes._column_ranges(["|p0|0.60|0.70|", "|GFLOPs|70.2|73.4|", "|mIoU|46.8|48.0|"]), "")
         # Hàng thiếu số thì không biết số nào thuộc cột nào: không đoán
         self.assertEqual(nodes._column_ranges([*named, "|D|1.5|-|"]), "")
         self.assertEqual(nodes._column_ranges([*named, "||1.5|2.5|"]), "")
@@ -631,6 +640,21 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("# Draft", state["literature_review"])
         self.assertEqual(list(files.values()), [state["literature_review"]])
 
+    def test_revision_too_large_for_groq_is_sent_without_tables(self):
+        prompts = []
+        class Crew(fake_crew("# Revised", prompts)):
+            def kickoff(self):
+                if "|Net|80.21|" in prompts[-1]:
+                    raise RuntimeError("Request too large for model: Limit 8000, Requested 8074")
+                return super().kickoff()
+        analyses = [{**self.ANALYSES[0], "result_tables": "|Net|80.21|"}, self.ANALYSES[1]]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nodes, "Crew", Crew), patch.object(nodes.time, "sleep"):
+            out = nodes.revise_node({"topic": "t", "analyses": analyses, "literature_review": "# Draft", "critique_result": {"feedback": "fix"},
+                                     "report_path": str(Path(tmp) / "r.md")})
+        self.assertEqual(out["status"], "revised")
+        self.assertIn("# Revised", out["literature_review"])
+        self.assertEqual(analyses[0]["result_tables"], "|Net|80.21|")
+
     def test_small_model_never_rewrites_the_review_of_the_large_one(self):
         for key, tiers in (("key", ["creative"] * 2), ("", ["primary"] * 2)):
             with self.subTest(key), patch.dict(nodes.os.environ, GROQ_API_KEY=key), patch("src.utils.llm_config.get_llm", side_effect=get_llm) as chosen:
@@ -682,6 +706,7 @@ class AppTestCase(unittest.TestCase):
             {"revise": {"literature_review": "MY REVIEW", "status": "revision_failed", "error_message": "groq down"}})
         self.assertIn("MY REVIEW", text)
         self.assertIn("fix [2]", warning)
+        self.assertNotIn("groq down", warning)  # lỗi gốc có mã tổ chức Groq
         self.assertEqual(app.session_state.messages[-1]["literature_review"], "MY REVIEW")
 
     def test_rejected_review_shows_the_feedback(self):

@@ -405,6 +405,15 @@ class AnalyzeTest(unittest.TestCase):
         self.assertIn("EN-DE: 1.0 (Base) to 5.1 (SpecDec(k=25))", nodes._column_ranges(speed))
         # Bảng xoay ngang: mỗi hàng là một chỉ số, so theo cột là vô nghĩa
         self.assertEqual(nodes._column_ranges(["|p0|0.60|0.70|", "|GFLOPs|70.2|73.4|", "|mIoU|46.8|48.0|"]), "")
+        # Phương pháp nằm ở cột: so các phương pháp trong từng hàng, hai đầu mỗi bên để biết cả hạng nhì
+        columns = ["||DATASET|METRIC|HA|GWNET|PDF|STAE|STG|", "|PEMS03|AVERAGE|MAE|32.62|14.59|14.94|15.35|14.47|", "|||MAPE|30.60%|15.52%|15.82%|15.18%|14.41%|"]
+        self.assertEqual(nodes._column_ranges([*columns, "|||RMSE|9.5|8.5|7.5|6.5|5.5|"]),
+                         "Each row from lowest to highest: PEMS03 AVERAGE MAE: 14.47 (STG), 14.59 (GWNET) ... 15.35 (STAE), 32.62 (HA); "
+                         "MAPE: 14.41 (STG), 15.18 (STAE) ... 15.82 (PDF), 30.60 (HA); RMSE: 5.5 (STG), 6.5 (STAE) ... 8.5 (GWNET), 9.5 (HA)")
+        plain = ["||A|B|", "|MAE|1.5|2.5|", "|RMSE|4.5|3.5|", "|Top-1 Acc (%)|80.5|81.5|"]
+        self.assertIn("RMSE: 3.5 (B), 4.5 (A); Top-1 Acc (%): 80.5 (A), 81.5 (B)", nodes._column_ranges(plain))
+        # Tên cột không khớp với số thì không đoán
+        self.assertEqual(nodes._column_ranges(["|Dataset||B|", *plain[1:]]), "")
         # Hàng thiếu số thì không biết số nào thuộc cột nào: không đoán
         self.assertEqual(nodes._column_ranges([*named, "|D|1.5|-|"]), "")
         self.assertEqual(nodes._column_ranges([*named, "||1.5|2.5|"]), "")
@@ -576,6 +585,14 @@ class CritiqueTest(unittest.TestCase):
         prompt = call.call_args.args[0]
         self.assertIn(nodes.format_analyses_for_llm(analyses), prompt)
         self.assertIn("not stated by the authors): Needs tuning", prompt)
+
+    def test_critic_checks_before_it_decides_and_errors_stay_in_the_terminal(self):
+        with patch.object(type(get_llm()), "call", side_effect=RuntimeError("rejected in organization org_123")) as call:
+            out = nodes.critique_node({"analyses": [], "literature_review": "draft"})
+        self.assertNotIn("org_123", out["critique_result"]["feedback"])
+        self.assertIn("terminal", out["critique_result"]["feedback"])
+        prompt = call.call_args.args[0]
+        self.assertLess(prompt.index('"checks"'), prompt.index('"is_valid"'))
 
     def test_critic_waits_as_long_as_groq_asks(self):
         busy = RuntimeError("RateLimitError: Rate limit reached. Please try again in 12.24s. Need more tokens?")

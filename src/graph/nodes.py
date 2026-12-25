@@ -398,7 +398,7 @@ def _uncovered(limitations: List[str], markdown: str) -> List[str]:
 
 
 def _column_ranges(rows: List[str]) -> str:
-    """Tính sẵn giá trị thấp nhất, cao nhất mỗi cột: cả người viết lẫn critic đều đọc nhầm thứ hạng trong bảng số."""
+    """Xếp hạng sẵn các phương pháp theo từng cột (hoặc từng hàng): cả người viết lẫn critic đều đọc nhầm thứ hạng trong bảng số."""
     number = r"(?<![\w.])\d+\.\d+(?!\w)"
     parsed = []
     for row in rows:
@@ -409,6 +409,17 @@ def _column_ranges(rows: List[str]) -> str:
     # Có số ngay ở hàng tiêu đề là bảng xoay ngang: mỗi hàng là một chỉ số khác nhau
     if len(parsed) < 3 or re.search(number, rows[0]) or any(len(values) != width or not label for label, values in parsed):
         return ""
+    # shortcut: chỉ nhận ra vài chỉ số hay gặp; bảng có hàng là chỉ số khác sẽ bị so nhầm theo cột, khi đó thêm tên vào đây
+    metric = r"(?i)\b(MAE|RMSE|MSE|MAPE|acc|accuracy|F1|AUC|AUROC|precision|recall|BLEU|m?IoU|DSC|HD|AP|mAP|G?FLOPs|PSNR|SSIM|FID)\b"
+    if re.match(r"\|*\s*(datasets?|metrics?|tasks?)\s*\|", rows[0], re.IGNORECASE) or all(re.search(metric, label) for label, _ in parsed):
+        methods = [" ".join(re.sub(r"\[[\d, ]+\]|\(\d{4}\)", "", cell).split()) for cell in rows[0].rstrip("|").split("|")[-width:]]
+        if width < 2 or not all(methods):
+            return ""
+        ranked = []
+        for label, values in parsed:
+            row = [f"{value} ({method})" for value, method in sorted(zip(values, methods), key=lambda item: float(item[0]))]
+            ranked.append(f"{label}: " + (", ".join(row) if width < 5 else f"{', '.join(row[:2])} ... {', '.join(row[-2:])}"))
+        return "Each row from lowest to highest: " + "; ".join(ranked)
     header = rows[0].strip("|").split("|")[1:]
     names = header if len(header) == width and all(header) else [f"value {i}" for i in range(1, width + 1)]
     ranges = []
@@ -666,7 +677,7 @@ Evaluate based on:
 {_EVIDENCE_RULES}
 
 Output ONLY a valid JSON object with this exact structure:
-{{"is_valid": true/false, "score": 1-10, "feedback": "Final verdicts only, no reasoning: at most 5 issues, under 150 words, each quoting the wrong statement and the fact that contradicts it. If is_valid is true, write 'No issues found'."}}
+{{"checks": "Your working, under 120 words: compare the numbers, names, counts and rankings in the review with the source facts, and write down only what looks wrong.", "is_valid": true/false, "score": 1-10, "feedback": "Only the issues still standing after your checks, no reasoning: at most 5, under 150 words, each quoting the wrong statement and the fact that contradicts it. If is_valid is true, write 'No issues found'."}}
 Set is_valid to false only for a wrong citation, a statement the source facts contradict, or a broken evidence rule. Ignore wording, rounding and statements that are merely less detailed than the source."""
 
     # Critic hỏng không được làm mất bài viết, cũng không được tính là đã duyệt
@@ -681,7 +692,8 @@ Set is_valid to false only for a wrong citation, a statement the source facts co
                 break
             error = "Critic không trả về JSON có is_valid."
         except Exception as e:
-            error = f"Critic gặp lỗi: {e}"
+            print(f"[yellow]⚠️ Critic gặp lỗi: {e}[/]")
+            error = "Critic gặp lỗi, chi tiết ở cửa sổ terminal."
             if "rate limit" not in str(e).lower():
                 break
             if attempt < 3:

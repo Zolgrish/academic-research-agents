@@ -385,12 +385,24 @@ Output only JSON: {{"datasets": [], "baselines": [], "evaluation_metrics": []}}"
     return {}
 
 
+def _uncovered(limitations: List[str], markdown: str) -> List[str]:
+    """Bỏ câu chê paper thiếu một thứ mà thân bài nhắc từ 2 lần: model chỉ đọc bản rút gọn nên hay chê oan."""
+    body = re.split(r"(?im)^#+.*\breferences\W*$", markdown)[0].lower()
+    kept = []
+    for limitation in limitations:
+        missing = re.search(r"\b(?:not|no|lacks?(?: of)?) (?:(?:fully|explicitly) )?(?:(?:address|explore|consider|evaluate|cover|discuss|include|provide|assess) )?(\S+ .+?)\W*$",
+                            limitation.lower())
+        if not missing or body.count(missing.group(1)) < 2:
+            kept.append(limitation)
+    return kept
+
+
 def _column_ranges(rows: List[str]) -> str:
     """Tính sẵn giá trị thấp nhất, cao nhất mỗi cột: cả người viết lẫn critic đều đọc nhầm thứ hạng trong bảng số."""
     number = r"(?<![\w.])\d+\.\d+(?!\w)"
     parsed = []
     for row in rows:
-        text = re.sub(r"±\s*[\d.]+|\[[\d, ]+\]", "", row.replace("|", " "))
+        text = re.sub(r"±\s*[\d.]+|\[[\d, ]+\]|(?<=\d)[xX×](?!\w)", "", row.replace("|", " "))
         if values := re.findall(number, text):
             parsed.append((" ".join(re.split(number, text)[0].split()), values))
     width = len(parsed[0][1]) if parsed else 0
@@ -581,6 +593,9 @@ def analyze_node(state: ResearchState) -> dict:
                     print(f"  [yellow]🗑️ Bỏ {field} không có trong paper: {dropped}[/]")
                     exp_setup[field] = [n for n in exp_setup[field] if n not in dropped]
 
+            critical = analysis_dict['critical_analysis']
+            critical['limitations'] = _uncovered(critical['limitations'], markdown_text)
+
             # Bảng trong bài khảo sát là kết quả của người khác
             analysis_dict['result_tables'] = _result_tables(markdown_text) if analysis_dict['paper_type'] == 'research' else ""
 
@@ -741,9 +756,10 @@ REPORTS_DIR = Path("data/reports")
 
 # Dùng chung cho người viết, người sửa và critic
 _EVIDENCE_RULES = """- Say that a method is better, faster, smaller or lower on a metric only if Key Findings or Result Tables show it for that metric and that baseline. Read the numbers first: for error, distance, time and memory, lower is better.
-- Report mixed results as mixed. Quote the numbers when they are given.
+- Report mixed results as mixed. Quote the numbers when they are given. If another method clearly beats the paper's own method in a Result Table, name that method and its number.
 - Never write "statistically significant" unless the source facts report a statistical test.
-- Possible Limitations are our own assessment. Write "a possible limitation of [2] is ...", never "the authors note" or "[2] acknowledges"."""
+- Possible Limitations are our own assessment. Write "a possible limitation of [2] is ...", never "the authors note" or "[2] acknowledges".
+- The source facts are only a summary of each paper. Never state that a paper does not test, consider, report or address something; the full paper may do it."""
 
 
 def _reword_unbacked_claims(review: str, analyses: List[dict]) -> str:
@@ -828,8 +844,8 @@ Write a comprehensive, deep, and scholarly Literature Review in Markdown format.
 REQUIREMENTS (MUST FOLLOW STRICTLY):
 1. **Introduction**: Introduce the topic, the importance of the reviewed papers, and the scope of the review.
 2. **Thematic Analysis**: DO NOT just summarize each paper one by one. Group the papers by themes, methodologies, or evolution of the field. Compare and contrast their approaches in at least 2-3 detailed paragraphs.
-3. **Comparison Table**: Create a Markdown table comparing the papers (Columns: Paper, Year, Core Method, Key Datasets, Main Results).
-4. **Research Gaps**: Identify 3 specific, critical research gaps based on the limitations of these papers. Use bullet points and explain why each gap is important and what is currently missing in the literature.
+3. **Comparison Table**: Create a Markdown table comparing the papers (Columns: Paper, Year, Core Method, Key Datasets, Main Results, Strongest Competitor). Strongest Competitor is the best other method in the paper's Result Tables, with its number next to the number of the paper's own method, even when the competitor wins. Write "not given" if there is no such table.
+4. **Research Gaps**: Identify 3 specific, critical research gaps based on the limitations of these papers. Use bullet points. Each gap has three parts: "A possible limitation of [n] is ...", why it matters, and an open question. Do not write what the papers leave out ("none of the papers ...", "[n] does not ...").
 5. **Conclusion & Future Directions**: Summarize the current state of the art. Provide 3 specific, actionable recommendations for future research based on the identified gaps.
 6. **Citations**: Use bracketed numbers [1], [2], [3] to cite the papers corresponding to their order in the input.
 7. DO NOT write a References section. It is added automatically.

@@ -394,9 +394,19 @@ class AnalyzeTest(unittest.TestCase):
                          "Lowest and highest per column: value 1: 76.85 (UNet) to 82.21 (Ours); value 2: 21.55 (Swin2.5) to 39.70 (UNet)")
         named = ["|Method|DSC|HD|", "|A|1.5|3.5|", "|B|2.5|2.5|", "|C|0.5|9.5|"]
         self.assertIn("HD: 2.5 (B) to 9.5 (C)", nodes._column_ranges(named))
+        speed = ["|Models|EN-DE|", "|Base|1.0x|", "|SpecDec(k=25)|5.1X|", "|Ours|4.7×|"]
+        self.assertIn("EN-DE: 1.0 (Base) to 5.1 (SpecDec(k=25))", nodes._column_ranges(speed))
         # Hàng thiếu số thì không biết số nào thuộc cột nào: không đoán
         self.assertEqual(nodes._column_ranges([*named, "|D|1.5|-|"]), "")
         self.assertEqual(nodes._column_ranges([*named, "||1.5|2.5|"]), "")
+
+    def test_a_gap_the_paper_does_cover_is_not_a_limitation(self):
+        paper = ("# Title\n\n# Adaptive Attacks\nWe test adaptive attacks. We leave sampling-based decoding as future work.\n\n"
+                 "# References\nSampling-based decoding. Sampling-based decoding.")
+        limits = ["Does not fully address adaptive attacks", "Does not explore sampling-based decoding", "Lacks human evaluation", "Small adaptive attacks set"]
+        critical = {"strengths": ["fast"], "limitations": limits, "potential_applications": ["chat"]}
+        a = self.analyze(analysis_json(critical_analysis=critical), text=paper)["analyses"][0]
+        self.assertEqual(a["critical_analysis"]["limitations"], limits[1:])
 
     def test_paper_is_kept_when_the_names_cannot_be_read(self):
         asked = []

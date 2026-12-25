@@ -411,7 +411,11 @@ def _column_ranges(rows: List[str]) -> str:
         return ""
     # shortcut: chỉ nhận ra vài chỉ số hay gặp; bảng có hàng là chỉ số khác sẽ bị so nhầm theo cột, khi đó thêm tên vào đây
     metric = r"(?i)\b(MAE|RMSE|MSE|MAPE|acc|accuracy|F1|AUC|AUROC|precision|recall|BLEU|m?IoU|DSC|HD|AP|mAP|G?FLOPs|PSNR|SSIM|FID)\b"
-    if re.match(r"\|*\s*(datasets?|metrics?|tasks?)\s*\|", rows[0], re.IGNORECASE) or all(re.search(metric, label) for label, _ in parsed):
+    first = re.match(r"\|*\s*(dataset|metric|task)s?\s*\|", rows[0], re.IGNORECASE)
+    if first or all(re.search(metric, label) for label, _ in parsed):
+        # Chỉ một cột nhãn "Dataset" thì hàng có thể lại là phương pháp: không chắc thì không xếp hạng
+        if first and first.group(1).lower() != "metric" and len(rows[0].strip("|").split("|")) - width < 2:
+            return ""
         methods = [" ".join(re.sub(r"\[[\d, ]+\]|\(\d{4}\)", "", cell).split()) for cell in rows[0].rstrip("|").split("|")[-width:]]
         if width < 2 or not all(methods):
             return ""
@@ -694,7 +698,8 @@ Set is_valid to false only for a wrong citation, a statement the source facts co
         except Exception as e:
             print(f"[yellow]⚠️ Critic gặp lỗi: {e}[/]")
             error = "Critic gặp lỗi, chi tiết ở cửa sổ terminal."
-            if "rate limit" not in str(e).lower():
+            # Hết hạn mức của ngày thì chờ hàng chục phút, thử lại ngay là vô ích
+            if "rate limit" not in str(e).lower() or "per day" in str(e).lower():
                 break
             if attempt < 3:
                 time.sleep(_retry_wait(e))
@@ -704,10 +709,19 @@ Set is_valid to false only for a wrong citation, a statement the source facts co
         critique["feedback"] = "\n".join([*notes, *wrong_gains]).strip()
         is_valid = False
 
+    # Đo trên 4 bài đã biết đáp án, model local đánh trượt cả 4 kể cả 2 bài đúng: chỉ cho góp ý, không cho duyệt hay bắt sửa
+    if is_valid is None:
+        try:
+            local = _extract_json_from_text(get_llm("primary").call(prompt)) or {}
+            if local.get("feedback"):
+                error += f" Model local nhận xét thay, hay chê nhầm nên chỉ để tham khảo: {local['feedback']}"
+        except Exception as e:
+            print(f"[yellow]⚠️ Model local cũng không nhận xét được: {e}[/]")
+
     critique_data = {
         "is_valid": is_valid,
         "score": critique.get("score"),
-        "feedback": critique.get("feedback") or (error if is_valid is None else ""),
+        "feedback": error if is_valid is None else critique.get("feedback") or "",
     }
     print(f"[magenta]📊 Critic Score: {critique_data['score']}/10 | Valid: {is_valid}[/magenta]")
 
@@ -756,6 +770,7 @@ Year: {metadata.get('year', 'N/A')}
 Authors: {authors_text}
 Paper Type: {analysis.get('paper_type', 'N/A')}
 Core Method: {methodology.get('core_method', 'N/A')}
+Technical Details: {methodology.get('technical_details', 'N/A')}
 Key Datasets: {datasets_text}
 Baselines: {baselines_text}
 Evaluation Metrics: {metrics_text}
@@ -776,7 +791,7 @@ _EVIDENCE_RULES = """- Say that a method is better, faster, smaller or lower on 
 - Never write "statistically significant" unless the source facts report a statistical test.
 - Possible Limitations are our own assessment. Write "a possible limitation of [2] is ...", never "the authors note" or "[2] acknowledges".
 - The source facts are only a summary of each paper. Never state that a paper does not test, consider, report or address something; the full paper may do it.
-- The Strongest Competitor column names the best rival method from other work in the paper's Result Tables, with its number next to the number of the paper's own method. It may win or lose. The original, unmodified model (often called "Baseline") and variants of the paper's own method are not competitors. Write "not given" if the tables show no rival method."""
+- The Strongest Competitor column names the best rival method from other work in the paper's Result Tables, with its number next to the number of the paper's own method. It may win or lose. Compare only methods of the same group (same backbone or model size), on the average column if there is one. The original, unmodified model (often called "Baseline") and variants of the paper's own method are not competitors. Write "not given" if the tables show no rival method."""
 
 
 def _reword_unbacked_claims(review: str, analyses: List[dict]) -> str:

@@ -98,7 +98,7 @@ The synthesizer agent combines multiple analyses into a coherent literature revi
 
 ### 5. Critique
 
-The critic checks the generated review for unsupported claims and citation issues.
+The critic checks the generated review for unsupported claims and citation issues. When Groq is unavailable or its quota is used up, the local model comments instead; the review is then marked as not verified.
 If issues are found, the system can loop back and revise the review.
 
 ### 6. Save to Knowledge Base

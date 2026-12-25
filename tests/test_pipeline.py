@@ -412,6 +412,8 @@ class AnalyzeTest(unittest.TestCase):
                          "MAPE: 14.41 (STG), 15.18 (STAE) ... 15.82 (PDF), 30.60 (HA); RMSE: 5.5 (STG), 6.5 (STAE) ... 8.5 (GWNET), 9.5 (HA)")
         plain = ["||A|B|", "|MAE|1.5|2.5|", "|RMSE|4.5|3.5|", "|Top-1 Acc (%)|80.5|81.5|"]
         self.assertIn("RMSE: 3.5 (B), 4.5 (A); Top-1 Acc (%): 80.5 (A), 81.5 (B)", nodes._column_ranges(plain))
+        # "Dataset" mà chỉ có một cột nhãn: hàng có thể là phương pháp, cột là bộ test; không đoán
+        self.assertEqual(nodes._column_ranges(["|Dataset|STS12|STS13|", "|GenSE|72.09|85.24|", "|DINO|70.27|81.26|", "|SynCSE|76.11|84.49|"]), "")
         # Tên cột không khớp với số thì không đoán
         self.assertEqual(nodes._column_ranges(["|Dataset||B|", *plain[1:]]), "")
         # Hàng thiếu số thì không biết số nào thuộc cột nào: không đoán
@@ -579,12 +581,14 @@ class CritiqueTest(unittest.TestCase):
                 self.assertNotIn("No issues found", result["feedback"])
 
     def test_critic_reads_the_same_source_as_the_writer(self):
-        analyses = [{"metadata": {"title": "Token Graphs"}, "critical_analysis": {"limitations": ["Needs tuning"]}, "result_tables": "|Net|80.21|"}]
+        analyses = [{"metadata": {"title": "Token Graphs"}, "critical_analysis": {"limitations": ["Needs tuning"]}, "result_tables": "|Net|80.21|",
+                     "methodology": {"technical_details": "Up-weights hard negatives."}}]
         with patch.object(type(get_llm()), "call", return_value="{}") as call:
             nodes.critique_node({"analyses": analyses, "literature_review": "draft"})
         prompt = call.call_args.args[0]
         self.assertIn(nodes.format_analyses_for_llm(analyses), prompt)
         self.assertIn("not stated by the authors): Needs tuning", prompt)
+        self.assertIn("Up-weights hard negatives.", prompt)
 
     def test_critic_checks_before_it_decides_and_errors_stay_in_the_terminal(self):
         with patch.object(type(get_llm()), "call", side_effect=RuntimeError("rejected in organization org_123")) as call:
@@ -593,6 +597,18 @@ class CritiqueTest(unittest.TestCase):
         self.assertIn("terminal", out["critique_result"]["feedback"])
         prompt = call.call_args.args[0]
         self.assertLess(prompt.index('"checks"'), prompt.index('"is_valid"'))
+
+    def test_local_model_only_comments_when_the_daily_quota_is_used_up(self):
+        spent = RuntimeError("Rate limit reached on tokens per day (TPD): Limit 200000. Please try again in 37m31.584s.")
+        for verdict in ("true", "false"):
+            answer = f'{{"is_valid": {verdict}, "score": 8, "feedback": "Check [2]."}}'
+            with self.subTest(verdict), patch.object(type(get_llm()), "call", side_effect=[spent, answer]) as call, patch.object(nodes.time, "sleep") as sleep:
+                out = nodes.critique_node({"analyses": [], "literature_review": "draft"})
+            # Model local hay chê nhầm: không được duyệt bài, cũng không được bắt sửa bài
+            self.assertEqual((out["critique_result"]["is_valid"], out["critique_result"]["score"], out["status"]), (None, None, "completed"))
+            self.assertIn("Check [2].", out["critique_result"]["feedback"])
+            self.assertIn("tham khảo", out["critique_result"]["feedback"])
+            self.assertEqual((call.call_count, sleep.call_count), (2, 0))
 
     def test_critic_waits_as_long_as_groq_asks(self):
         busy = RuntimeError("RateLimitError: Rate limit reached. Please try again in 12.24s. Need more tokens?")

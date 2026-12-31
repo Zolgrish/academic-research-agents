@@ -14,6 +14,8 @@
 
 3. **[2026-12-24] Opening ChromaDB changes its files, even when nothing is saved**
    Do instead: compare rows, not file hashes. In UI tests patch `kb.get_chroma_collection` around every `app.run()`, so the real `data/chroma_db` is never opened.
+4. **[2026-12-31] `AppTest` passes while the page looks wrong**
+   Do instead: open the UI in a browser with a fake `workflow.research_graph` and a copy of `data/chroma_db` as the working directory. Only there do collapsed `st.status` boxes (pass `expanded=True` on every `update`) and elements left over from the previous run (use a fixed `st.empty()` slot) show up.
 
 ## Domain Behavior Guardrails
 1. **[2026-12-24] The local model ignores the topic after a CrewAI tool call**

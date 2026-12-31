@@ -760,8 +760,7 @@ class AppTestCase(unittest.TestCase):
         real_markdown = DeltaGenerator.markdown
 
         def markdown(dg, body, *args, **kwargs):
-            if "status-running" in str(body):
-                shown.append(body)
+            shown.extend(line for line in str(body).splitlines() if "**Đang" in line)
             return real_markdown(dg, body, *args, **kwargs)
 
         def stream():
@@ -776,12 +775,14 @@ class AppTestCase(unittest.TestCase):
     def test_scores_and_errors_stay_after_the_next_click(self):
         scored = {"analyze": {"analyses": [{"metadata": {"title": "P1"}, "relevance_score": 9, "novelty_score": 7}]}}
         failed = {"search": {"status": "search_failed", "error_message": "No arXiv URLs found"}}
-        for chunks, expected in (([scored, {"synthesize": {"literature_review": "MY REVIEW"}}], "Relevance: **9/10**"), ([failed], "No arXiv URLs found")):
+        def visible(app):
+            return "\n".join([*(t.value.to_string() for t in app.table), *(e.value for e in app.main.error)])
+        for chunks, expected in (([scored, {"synthesize": {"literature_review": "MY REVIEW"}}], "9/10"), ([failed], "No arXiv URLs found")):
             with self.subTest(expected), patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")):
-                app, text, _ = self.run_app(chunks=chunks)
-                self.assertIn(expected, text)
+                app, _, _ = self.run_app(chunks=chunks)
+                self.assertIn(expected, visible(app))
                 app.run()
-                self.assertIn(expected, "\n".join(m.value for m in app.markdown))
+                self.assertIn(expected, visible(app))
 
     def test_controls_that_would_kill_a_run_are_locked_while_it_runs(self):
         def stream():
@@ -789,8 +790,9 @@ class AppTestCase(unittest.TestCase):
             yield
         with patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")):
             app, _, _ = self.run_app(chunks=stream())
-            popover, = app.sidebar.get("popover")
-            self.assertTrue(app.sidebar.radio[0].disabled and app.chat_input[0].disabled and popover.proto.popover.disabled)
+            # nút xóa kho nằm ở trang khác, menu bị khóa thì không tới được
+            self.assertTrue(app.sidebar.radio[0].disabled and app.chat_input[0].disabled)
+            self.assertFalse(app.get("popover"))
             app.run()
         self.assertFalse(app.sidebar.radio[0].disabled)
 
@@ -819,23 +821,43 @@ class AppTestCase(unittest.TestCase):
 
         def rag_query(query, top_k, on_text):
             on_text("Graphs")
-            return {"answer": "Graphs help.", "sources": [], "confidence": 8.0}
+            return {"answer": "Graphs help.", "confidence": 8.0,
+                    "sources": [{"number": 1, "title": "P1", "year": 2024, "authors": "A", "similarity": 8.0}]}
         with patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")), \
                 patch.object(kb, "rag_query", rag_query), patch.object(DeltaGenerator, "markdown", markdown):
             app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
-            app.sidebar.radio[0].set_value("🔍 Semantic Search (RAG)").run()
+            app.sidebar.radio[0].set_value("Hỏi đáp").run()
             app.chat_input[0].set_value("why graphs?").run()
         self.assertFalse(app.exception)
         self.assertIn("Graphs", shown)
         text = [m.value for m in app.main.markdown]
         self.assertIn("Graphs help.", text)
         self.assertNotIn("Graphs", text)  # bản viết dở được thay, không nằm lại trên trang
+        self.assertIn("P1", "\n".join(text))
+        self.assertIn("8.0/10", app.main.caption[0].value)  # độ tương đồng không mất khi vẽ lại trang
+
+    def test_paper_list_can_be_filtered(self):
+        metadatas = [{"title": "Graph RAG", "year": 2024, "authors": "An"}, {"title": "Dense Retrieval", "year": 2020, "authors": "Binh"}]
+        documents = ["Title:\nGraph RAG\n\nOne Sentence Summary:\nUses graphs.\n\nCore Method:\nGraph index", "old format"]
+        collection = SimpleNamespace(count=lambda: 2, get=lambda **_k: {"metadatas": metadatas, "documents": documents})
+        with patch.object(kb, "get_chroma_collection", return_value=collection):
+            app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+            app.sidebar.radio[0].set_value("Kho paper").run()
+            text = "\n".join(m.value for m in app.main.markdown)
+            self.assertIn("**Core Method**", text)
+            self.assertNotIn("Title:", text)
+            self.assertIn("old format", text)
+            for keyword, titles in (("binh", ["Dense Retrieval"]), ("2024", ["Graph RAG"]), ("zzz", [])):
+                app.main.text_input[0].set_value(keyword).run()
+                self.assertEqual([e.label.split(" :gray")[0] for e in app.main.expander], titles)
+        self.assertFalse(app.exception)
 
     def test_deleting_the_knowledge_base_needs_confirmation(self):
         with patch.object(kb, "get_chroma_collection", side_effect=RuntimeError("no db in test")), \
                 patch.object(kb, "reset_knowledge_base", return_value=(False, "test")) as reset:
             app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
-            popover, = app.sidebar.get("popover")
+            app.sidebar.radio[0].set_value("Kho paper").run()
+            popover, = app.main.get("popover")
             button, = popover.button
             self.assertIn("Không khôi phục được", popover.warning[0].value)
             reset.assert_not_called()

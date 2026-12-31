@@ -217,9 +217,11 @@ Then open the local URL shown in the terminal. The app has no login, so it only 
 
 The Streamlit app provides multiple modes, including:
 
-* **Academic Research Assistant**: Full multi-agent pipeline
-* **Semantic Search (RAG)**: Query the local knowledge base
-* **View Knowledge Base**: Inspect stored papers and database statistics
+* **Nghiên cứu** (Research): Full multi-agent pipeline
+* **Hỏi đáp** (Q&A): Ask questions about the local knowledge base (RAG)
+* **Kho paper** (Library): Browse, filter or delete the stored papers
+
+Colors and fonts, for light and dark mode, are set in `.streamlit/config.toml`.
 
 ## Outputs
 

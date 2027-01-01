@@ -708,11 +708,15 @@ Output ONLY a valid JSON object with this exact structure:
 Set is_valid to false only for a wrong citation, a statement the source facts contradict, or a broken evidence rule. Ignore wording, rounding and statements that are merely less detailed than the source."""
 
     # Critic hỏng không được làm mất bài viết, cũng không được tính là đã duyệt
-    # Câu trả lời lan man bị cắt ở max_tokens thì hỏi lại; lần hỏi lại thường phải chờ hạn mức của Groq
+    # Câu trả lời lan man bị cắt ở max_tokens thì hỏi lại. Lần hỏi lại thường phải chờ hạn mức phút của Groq,
+    # nên lần bị từ chối vì hạn mức đếm riêng, không tính vào số câu trả lời
     critique, is_valid, error = {}, None, ""
-    for attempt in range(4):
+    answers = refusals = 0
+    while answers < 4:
         try:
-            critique = _extract_json_from_text(get_llm("critic").call(prompt)) or {}
+            answer = get_llm("critic").call(prompt)
+            answers += 1
+            critique = _extract_json_from_text(answer) or {}
             # True/False là kết luận của Critic, None là chưa kiểm chứng được
             is_valid = {"true": True, "false": False}.get(str(critique.get("is_valid")).lower())
             if is_valid is not None:
@@ -721,11 +725,11 @@ Set is_valid to false only for a wrong citation, a statement the source facts co
         except Exception as e:
             print(f"[yellow]⚠️ Critic gặp lỗi: {e}[/]")
             error = "The critic failed; the terminal window has the details."
+            refusals += 1
             # Hết hạn mức của ngày thì chờ hàng chục phút, thử lại ngay là vô ích
-            if "rate limit" not in str(e).lower() or "per day" in str(e).lower():
+            if "rate limit" not in str(e).lower() or "per day" in str(e).lower() or refusals == 6:
                 break
-            if attempt < 3:
-                time.sleep(_retry_wait(e))
+            time.sleep(_retry_wait(e))
 
     if wrong_gains := _wrong_gains(state["literature_review"], source):
         notes = [str(critique.get("feedback") or "")] if is_valid is False else []
@@ -839,6 +843,16 @@ def _with_references(review: str, analyses: List[dict]) -> str:
     return f"{_reword_unbacked_claims(body, analyses)}\n\n## References\n\n" + "\n\n".join(refs) + "\n"
 
 
+def _is_cut_off(revised: str, previous: str) -> bool:
+    """Bản sửa mất phần so với bản trước, hoặc dừng giữa câu trong khi bản trước thì không."""
+    def shape(review):
+        body = review.split("## References")[0].rstrip("*_ \n")
+        return len(re.findall(r"(?m)^##? ", body)), body.endswith((".", "!", "?", ")", "|"))
+
+    (sections, ended), (previous_sections, previous_ended) = shape(revised), shape(previous)
+    return sections < previous_sections or (previous_ended and not ended)
+
+
 def _write_review(task_description: str, expected_output: str, tiers=("creative", "primary")) -> str:
     """Gọi lần lượt các LLM trong `tiers` (Groq rồi Ollama). Raise lỗi cuối cùng nếu tất cả đều hỏng."""
     from src.utils.llm_config import get_llm
@@ -847,7 +861,7 @@ def _write_review(task_description: str, expected_output: str, tiers=("creative"
                  "rate limit", "temporarily unavailable", "gateway")
     last_error = None
     for tier in tiers:
-        name = {"creative": "Groq GPT-OSS 120B", "primary": "Ollama Qwen"}[tier]
+        name = {"creative": "Groq GPT-OSS 120B", "revision": "Groq GPT-OSS 120B", "primary": "Ollama Qwen"}[tier]
         for attempt in range(2):
             if attempt:
                 wait = _retry_wait(last_error)
@@ -1005,7 +1019,7 @@ Return ONLY the revised Markdown Literature Review. Do not include conversationa
     )
 
     # Có Groq thì không để model nhỏ viết lại bài của model lớn: thà giữ bản trước khi sửa
-    tiers = ("creative",) if os.getenv("GROQ_API_KEY") else ("primary",)
+    tiers = ("revision",) if os.getenv("GROQ_API_KEY") else ("primary",)
     try:
         try:
             text = _write_review(task_description(analyses), expected_output, tiers)
@@ -1017,6 +1031,8 @@ Return ONLY the revised Markdown Literature Review. Do not include conversationa
             note = "Left out to save space. Keep every number of the current review that the Critic does not object to."
             text = _write_review(task_description([{**a, "result_tables": note} for a in analyses]), expected_output, tiers)
         revised_review = _with_references(text, analyses)
+        if _is_cut_off(revised_review, current_review):
+            raise ValueError("The revised review was cut off.")
     except Exception as e:
         print("[red]❌ Không thể revise Literature Review sau khi thử tất cả LLM.[/]", e)
         return {"literature_review": current_review, "status": "revision_failed", "error_message": str(e)}

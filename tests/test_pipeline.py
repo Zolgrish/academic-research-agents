@@ -629,6 +629,21 @@ class CritiqueTest(unittest.TestCase):
         self.assertTrue(out["critique_result"]["is_valid"])
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [13.24])
 
+    def test_waiting_for_groq_does_not_use_up_the_critic_attempts(self):
+        busy = lambda wait: RuntimeError(f"RateLimitError: Rate limit reached on tokens per minute (TPM). Please try again in {wait}. Need more tokens?")
+        # Đúng chuỗi của một lượt chạy thật từng kết thúc "chưa kiểm chứng" khi chỉ còn phải chờ 0,2 giây
+        answers = [busy("7.868571428s"), '{"checks": "1. The review', busy("53.46s"), busy("202.5ms"), '{"is_valid": true, "score": 9}']
+        with patch.object(type(get_llm()), "call", side_effect=answers), patch.object(nodes.time, "sleep"):
+            out = nodes.critique_node({"analyses": [], "literature_review": "draft"})
+        self.assertIs(out["critique_result"]["is_valid"], True)
+
+    def test_critic_gives_up_when_groq_stays_busy(self):
+        busy = RuntimeError("RateLimitError: Rate limit reached. Please try again in 50s.")
+        with patch.object(type(get_llm()), "call", side_effect=busy) as call, patch.object(nodes.time, "sleep") as sleep:
+            out = nodes.critique_node({"analyses": [], "literature_review": "draft"})
+        self.assertIsNone(out["critique_result"]["is_valid"])
+        self.assertEqual((call.call_count, sleep.call_count), (7, 5))  # 6 lần hỏi Groq, 1 lần hỏi model local
+
 
 class ReviewTest(unittest.TestCase):
     ANALYSES = [
@@ -649,8 +664,8 @@ class ReviewTest(unittest.TestCase):
     def test_references_are_written_from_the_metadata(self):
         for tail in ("## References\n[1] P. Lewis. Wrong. 2020.\n- [2]", "**References**\n1. P. Lewis", ""):
             with self.subTest(tail):
-                state, _ = self.run_nodes(f"# Review\nAs [1] shows.\n\n{tail}", f"# Revised\n\n{tail}")
-                self.assertEqual(state["literature_review"], f"# Revised\n\n{self.REFS}")
+                state, _ = self.run_nodes(f"# Review\nAs [1] shows.\n\n{tail}", f"# Revised\nAs [2] shows.\n\n{tail}")
+                self.assertEqual(state["literature_review"], f"# Revised\nAs [2] shows.\n\n{self.REFS}")
 
     def test_claims_the_source_cannot_back_are_reworded(self):
         draft = ("GLoG gives statistically significant Dice improvements, yet the authors note a possible limitation: tuning. "
@@ -685,6 +700,23 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("# Draft", state["literature_review"])
         self.assertEqual(list(files.values()), [state["literature_review"]])
 
+    def test_revision_that_was_cut_off_keeps_the_draft(self):
+        draft = "# Review\n\n## Introduction\nText [1].\n\n## Research Gaps\n- Gap.\n\n## Conclusion\nThe end."
+        for cut in ("# Review\n\n## Introduction\nText [1].\n\n## Research Gaps\n- **A possible limitation of [3",
+                    "# Review\n\n## Introduction\nText [1].\n\n## Research Gaps\n- Gap.\n\n## Conclusion\nThe"):
+            with self.subTest(cut[-20:]):
+                state, files = self.run_nodes(draft, cut)
+                self.assertEqual(state["status"], "revision_failed")
+                self.assertEqual(state["literature_review"], f"{draft}\n\n{self.REFS}")
+                self.assertEqual(list(files.values()), [state["literature_review"]])
+        complete = draft.replace("Conclusion", "Conclusion & Future Directions").replace("The end.", "**A new end.**")
+        state, _ = self.run_nodes(draft, complete)
+        self.assertEqual(state["status"], "revised")
+
+    def test_revision_leaves_room_for_the_whole_review(self):
+        # Groq dừng ở 3072 token, tính cả phần suy luận ẩn
+        self.assertEqual(get_llm("revision").reasoning_effort, "low")
+
     def test_revision_too_large_for_groq_is_sent_without_tables(self):
         prompts = []
         class Crew(fake_crew("# Revised", prompts)):
@@ -701,7 +733,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(analyses[0]["result_tables"], "|Net|80.21|")
 
     def test_small_model_never_rewrites_the_review_of_the_large_one(self):
-        for key, tiers in (("key", ["creative"] * 2), ("", ["primary"] * 2)):
+        for key, tiers in (("key", ["revision"] * 2), ("", ["primary"] * 2)):
             with self.subTest(key), patch.dict(nodes.os.environ, GROQ_API_KEY=key), patch("src.utils.llm_config.get_llm", side_effect=get_llm) as chosen:
                 state, _ = self.run_nodes("# Draft", RuntimeError("Rate limit reached"))
                 self.assertEqual([call.args[0] for call in chosen.call_args_list if call.args][-2:], tiers)

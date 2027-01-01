@@ -37,6 +37,16 @@ creative_llm = LLM(
     num_retries=2    
 )
 
+# Groq dừng ở 3072 token, tính cả phần suy luận ẩn: suy luận nhiều thì bài sửa bị cắt giữa chừng
+revision_llm = LLM(
+    model=creative_llm.model,
+    api_key=os.getenv("GROQ_API_KEY"),
+    temperature=0.3,
+    timeout=120,
+    num_retries=2,
+    reasoning_effort="low"
+)
+
 backup_llm = (
     LLM(
         model="groq/qwen/qwen3.8-27b",
@@ -62,6 +72,8 @@ def get_llm(tier: str = "primary") -> LLM:
         return critic_llm
     if tier == "backup":
         return backup_llm
+    if tier == "revision":
+        return revision_llm
     if tier == "creative":
         return creative_llm
     return primary_llm

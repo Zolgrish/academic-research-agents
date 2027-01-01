@@ -2,6 +2,10 @@
 
 **Type a research topic. A team of AI agents finds papers on arXiv, reads them and writes a literature review. A second AI model then checks the review against the notes from those papers and sends mistakes back to be fixed.**
 
+### [Open the live demo](https://zolgrish.github.io/academic-research-agents/)
+
+It plays back real recorded runs in your browser. There is nothing to install.
+
 ![A recorded run drawn as a route map: three papers are found, read and analyzed, their lines merge into one review, and the critic sends the review back twice before approving it](docs/images/run.gif)
 
 *A real run on "graph-based retrieval-augmented generation", sped up. It took 6 minutes 38 seconds. Each coloured line is one paper, and each dotted line is a draft the critic sent back.*
@@ -65,9 +69,9 @@ A local model on the graphics card finds papers, takes the notes and answers que
 | API | FastAPI, server-sent events |
 | Web page | React, TypeScript, Vite, Tailwind CSS |
 
-## Try the demo
+## Run the demo on your computer
 
-The demo plays back recorded runs, so it needs only [Node.js](https://nodejs.org), with no graphics card, models or keys.
+This is the same demo as [the live one](https://zolgrish.github.io/academic-research-agents/). It needs only [Node.js](https://nodejs.org), with no graphics card, models or keys.
 
 ```bash
 git clone https://github.com/Zolgrish/academic-research-agents.git

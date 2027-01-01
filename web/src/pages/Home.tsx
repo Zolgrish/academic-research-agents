@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { ApiError, listRuns, startRun, type RunSummary } from '../api'
+import { ApiError, OFFLINE, listRuns, startRun, type RunSummary } from '../api'
 import type { Outcome } from '../run'
 
 const EXAMPLES = ['Retrieval-augmented generation', 'Knowledge distillation for object detection', 'Protein structure prediction']
@@ -9,8 +9,6 @@ const RESULT: Record<Outcome, string> = {
   approved: 'Approved', not_approved: 'Not approved', unverified: 'Not verified', revision_failed: 'Revision failed',
   failed: 'Failed', stopped: 'Stopped', interrupted: 'Interrupted',
 }
-
-const OFFLINE = 'The server does not answer. Start it with "python -m src.api.main", then reload this page.'
 
 export function Home() {
   const navigate = useNavigate()

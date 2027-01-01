@@ -151,7 +151,7 @@ export function summarize(run: Run): string {
 type Node = { type: string; value?: string; url?: string; children?: Node[] }
 
 /** Markdown plugin: [1] and [1, 2] become links to #source-n, unless a number has no source. */
-export function remarkCitations(count: number) {
+export function remarkCitations(known: number[]) {
   const visit = (node: Node) => {
     node.children = node.children?.flatMap((child) => {
       if (child.type !== 'text') {
@@ -163,7 +163,7 @@ export function remarkCitations(count: number) {
       const text = child.value!
       for (const match of text.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
         const numbers = match[1]!.split(',').map(Number)
-        if (numbers.some((n) => n < 1 || n > count)) continue
+        if (numbers.some((n) => !known.includes(n))) continue
         if (match.index > rest) parts.push({ type: 'text', value: text.slice(rest, match.index) })
         for (const n of numbers) parts.push({ type: 'link', url: `#source-${n}`, children: [{ type: 'text', value: String(n) }] })
         rest = match.index + match[0].length

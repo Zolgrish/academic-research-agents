@@ -213,10 +213,11 @@ def search_knowledge_base(query: str, top_k: int = 5):
     metas = results["metadatas"][0]
     dists = results["distances"][0]
 
-    for doc, meta, dist, name_score in zip(docs, metas, dists, _name_scores(query, docs)):
+    for id_, doc, meta, dist, name_score in zip(results["ids"][0], docs, metas, dists, _name_scores(query, docs)):
         similarity = round(max(0.0, (1 - dist) * 10), 1)
 
         papers.append({
+            "id": id_,
             "name_score": name_score,
             "similarity": similarity,
             "full_snippet": doc.replace("\n", " ").strip(),
@@ -291,6 +292,7 @@ def rag_query(query: str, top_k: int = 3, on_text=lambda text: None) -> dict:
         
         sources.append({
             "number": i,
+            "id": res.get("id"),
             "title": meta.get('title', 'Unknown'),
             "year": meta.get('year', 'N/A'),
             "authors": meta.get('authors', 'N/A'),
@@ -345,10 +347,9 @@ ANSWER:"""
         
         # === LỌC LẠI SOURCES CHỈ GIỮ LẠI NHỮNG PAPER ĐƯỢC AI TRÍCH DẪN TRONG CÂU TRẢ LỜI ===
         cited_numbers = set()
-        # Tìm tất cả các dạng [1], [2], [3]... trong câu trả lời của AI
-        matches = re.findall(r'\[(\d+)\]', answer)
-        for match in matches:
-            cited_numbers.add(int(match))
+        # Tìm tất cả các dạng [1], [1, 2]... trong câu trả lời của AI
+        for match in re.findall(r'\[(\d+(?:\s*,\s*\d+)*)\]', answer):
+            cited_numbers.update(map(int, match.split(",")))
         
         # Chỉ giữ lại những paper có số thứ tự nằm trong cited_numbers
         filtered_sources = [src for src in sources if src['number'] in cited_numbers]

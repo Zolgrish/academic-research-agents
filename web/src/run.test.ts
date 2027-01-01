@@ -119,9 +119,9 @@ describe('summarize', () => {
 })
 
 describe('remarkCitations', () => {
-  const links = (value: string, count = 3) => {
+  const links = (value: string, numbers = [1, 2, 3]) => {
     const tree = { type: 'root', children: [{ type: 'paragraph', children: [{ type: 'text', value }] }] }
-    remarkCitations(count)(tree)
+    remarkCitations(numbers)(tree)
     return tree.children[0]!.children.map((n: any) => (n.type === 'link' ? n.url : n.value))
   }
   test('single, grouped and adjacent citations', () => {
@@ -130,9 +130,12 @@ describe('remarkCitations', () => {
   test('a number without a source stays as text', () => {
     expect(links('See [7] and [1, 7] and [0].')).toEqual(['See [7] and [1, 7] and [0].'])
   })
+  test('an answer can cite source 3 without having a source 2', () => {
+    expect(links('See [3], [2] and [1, 3].', [1, 3])).toEqual(['See ', '#source-3', ', [2] and ', '#source-1', '#source-3', '.'])
+  })
   test('text inside a link is left alone', () => {
     const tree = { type: 'root', children: [{ type: 'link', url: 'x', children: [{ type: 'text', value: '[1]' }] }] }
-    remarkCitations(3)(tree)
+    remarkCitations([1, 2, 3])(tree)
     expect(tree.children[0]!.children).toEqual([{ type: 'text', value: '[1]' }])
   })
 })

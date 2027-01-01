@@ -501,6 +501,17 @@ class KnowledgeBaseTest(unittest.TestCase):
         self.assertRegex(prompt, r"\|PKD\|38\.\d\|\n\|Ours\|")
         self.assertNotIn("PKD", embedded)  # bảng số không được làm lệch vector tìm kiếm
 
+    def test_answer_sources_can_be_found_in_the_library(self):
+        chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="Both help [1, 2]."))])
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, patch.object(kb, "CHROMA_PERSIST_DIR", Path(tmp) / "db"), \
+                patch("ollama.Client.embed", return_value={"embeddings": [[1.0, 2.0]]}), patch("litellm.completion", return_value=iter([chunk])):
+            for i in range(3):
+                kb.save_paper_to_db({"arxiv_id": f"2401.0000{i}", "metadata": {"title": f"P{i}"}})
+            sources = kb.rag_query("which is best?", top_k=3)["sources"]
+            titles = dict(zip(*[kb.get_chroma_collection().get()[key] for key in ("ids", "metadatas")]))
+        self.assertEqual([s["number"] for s in sources], [1, 2])  # [1, 2] cũng là trích dẫn
+        self.assertEqual([titles[s["id"]]["title"] for s in sources], [s["title"] for s in sources])
+
     def test_deleted_knowledge_base_is_empty_and_usable(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, patch.object(kb, "CHROMA_PERSIST_DIR", Path(tmp) / "db"), \
                 patch("ollama.Client.embed", return_value={"embeddings": [[1.0, 2.0]]}):

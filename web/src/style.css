@@ -22,7 +22,7 @@
 .line-trunk { --line: var(--color-ink); }
 
 @layer base {
-  html { color: var(--color-ink); background: #fff; accent-color: var(--color-ink); }
+  html { color: var(--color-ink); background: #fff; scrollbar-gutter: stable; accent-color: var(--color-ink); }
   body { line-height: 1.6; }
   button { cursor: pointer; }
   button:disabled { cursor: default; }
@@ -65,12 +65,34 @@
   .review blockquote { background: var(--color-ground); padding: 0.75rem 1rem; border-radius: 0.5rem; }
   .review hr { border-color: var(--color-rule); margin-block: 1.6em; }
   .review .scroller { overflow-x: auto; }
-  .review table { min-width: 52rem; border-collapse: collapse; font-size: 0.9375rem; line-height: 1.45; font-variant-numeric: tabular-nums; overflow-wrap: normal; }
+  .review table { min-width: 100%; border-collapse: collapse; font-size: 0.9375rem; line-height: 1.45; font-variant-numeric: tabular-nums; overflow-wrap: normal; }
+  .review table:has(th:nth-child(5)) { min-width: 52rem; }
   .review :is(th, td) { padding: 0.6rem 1rem 0.5rem 0; border-bottom: 1px solid var(--color-rule); text-align: left; vertical-align: top; }
   .review th { font-weight: 800; border-bottom: 2px solid var(--color-ink); }
 
+  .field { min-height: 2.75rem; padding-inline: 0.75rem; border: 2px solid var(--color-ink); border-radius: 0.5rem; background: #fff; font-weight: 400; }
+  .field:disabled { border-color: var(--color-quiet); background: var(--color-ground); color: var(--color-quiet); }
+
+  .tab { padding: 0.5rem 0.75rem; }
+  .tab span { border-bottom: 2px solid transparent; }
+  .tab:hover span { border-color: var(--color-board-quiet); }
+  .tab[aria-current] { font-weight: 800; }
+  .tab[aria-current] span { border-color: #fff; }
+
+  .papers { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .papers :is(th, td) { padding: 0.75rem 0 0.65rem 0.75rem; border-bottom: 1px solid var(--color-rule); text-align: left; vertical-align: top; }
+  .papers :is(th, td):last-child { padding-right: 0.75rem; }
+  .papers :is(th, td) + * { padding-left: 1.25rem; }
+  .papers th { padding-top: 0; font-weight: 800; border-bottom: 2px solid var(--color-ink); }
+  .papers tbody tr { cursor: pointer; }
+  .papers tbody tr:hover button { text-decoration: underline; text-underline-offset: 0.2em; }
+  @media (width >= 900px) { .papers .chosen { background: var(--color-ground); } }
+  @media (width < 600px) { .papers .wide { display: none; } }
+
+  .confirm { width: min(30rem, 100vw - 2rem); max-width: none; margin: auto; padding: 1.5rem; border-radius: 1rem; background: #fff; color: inherit; }
+  :is(.sheet, .confirm)::backdrop { background: rgb(20 24 31 / 0.55); }
+
   .sheet { width: 100%; max-width: none; max-height: 80dvh; margin: auto 0 0; border-radius: 1rem 1rem 0 0; background: #fff; color: inherit; overflow-y: auto; }
-  .sheet::backdrop { background: rgb(20 24 31 / 0.55); }
 
   .board { background: var(--color-ink); color: #fff; border-radius: 0.5rem; overflow: hidden; }
   .board li + li { border-top: 1px solid #3a414c; }

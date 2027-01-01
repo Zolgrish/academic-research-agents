@@ -5,6 +5,7 @@ import json
 from typing import List
 from rich import print
 from crewai import Task, Crew
+from langgraph.config import get_config, get_stream_writer
 import html
 import httpx
 import time
@@ -23,6 +24,24 @@ from src.utils.knowledge_base import save_paper_to_db
 from src.utils.llm_config import OLLAMA_BASE, OLLAMA_MODEL
 
 MAX_REVISIONS = 2
+
+
+class Stopped(Exception):
+    """Người dùng đã bấm dừng."""
+
+
+def _paper_done(arxiv_id: str, ok: bool) -> None:
+    """Báo ra stream là một paper đã xong, và dừng ở đây nếu người dùng muốn dừng."""
+    try:
+        config = get_config()
+    except RuntimeError:  # node được gọi trực tiếp, không qua graph
+        return
+    get_stream_writer()({"arxiv_id": arxiv_id, "ok": ok})
+    # Chỉ thoát vòng lặp stream() thì LangGraph vẫn chạy hết node này
+    stop = config["configurable"].get("stop")
+    if stop and stop.is_set():
+        raise Stopped
+
 
 def release_ollama_vram():
     """Giải phóng VRAM của Ollama"""
@@ -269,31 +288,33 @@ def parse_node(state: ResearchState) -> dict:
     """Node 2: Tải và Parse PDF (Có quản lý VRAM & Chịu lỗi)"""
     print(f"\n[bold cyan]📄 [Parse Node] Đang tải và parse {len(state['search_results'])} papers...[/]\n")
 
-    pdf_paths = []
+    pdf_paths = {}  # đường dẫn PDF: arxiv_id
     for paper in state['search_results']:
         pdf_path = str(download_pdf_tool.run(url=paper['url']))
         if os.path.exists(pdf_path):
-            pdf_paths.append(pdf_path)
+            pdf_paths[pdf_path] = paper.get('arxiv_id')
         else:
             print(f"  [red]❌ Lỗi download: {pdf_path}[/]")
+            _paper_done(paper.get('arxiv_id'), False)
 
     if any(not markdown_path_for(p).exists() for p in pdf_paths):
         release_ollama_vram()
 
     parsed_paths = []
-    for pdf_path in pdf_paths:
+    for pdf_path, arxiv_id in pdf_paths.items():
         print(f"  📄 Đang xử lý: {os.path.basename(pdf_path)}")
+        ok = False
         try:
             md_path = parse_pdf_tool.run(pdf_path=pdf_path)
             if "Error" in str(md_path) or not os.path.exists(str(md_path)):
                 print(f"  [red]❌ Lỗi parse: {md_path}[/]")
-                continue
-
-            parsed_paths.append(str(md_path))
-            print(f"  [green]✅ Đã lưu Markdown: {os.path.basename(md_path)}[/]")
+            else:
+                parsed_paths.append(str(md_path))
+                ok = True
+                print(f"  [green]✅ Đã lưu Markdown: {os.path.basename(md_path)}[/]")
         except Exception as e:
             print(f"  [red]❌ Exception khi xử lý {pdf_path}: {e}[/]")
-            continue
+        _paper_done(arxiv_id, ok)
     release_marker_vram()
 
     if not parsed_paths:
@@ -584,10 +605,11 @@ def analyze_node(state: ResearchState) -> dict:
     analyses = []
     for i, md_path in enumerate(state['markdown_paths']):
         print(f"  🔬 [{i+1}/{len(state['markdown_paths'])}] Đang phân tích: {os.path.basename(md_path)}")
+        arxiv_id = os.path.basename(md_path).split('_')[0]
+        ok = False
 
         try:
             markdown_text = Path(md_path).read_text(encoding='utf-8')
-            arxiv_id = os.path.basename(md_path).split('_')[0]
 
             metadata = arxiv_metadata.get(arxiv_id)
             if not metadata:
@@ -619,6 +641,7 @@ def analyze_node(state: ResearchState) -> dict:
             analysis_dict['result_tables'] = _result_tables(markdown_text) if analysis_dict['paper_type'] == 'research' else ""
 
             analyses.append(analysis_dict)
+            ok = True
             print(f"  [green]✅ Phân tích thành công![/]")
 
             try:
@@ -628,7 +651,7 @@ def analyze_node(state: ResearchState) -> dict:
 
         except Exception as e:
             print(f"  [red]❌ Lỗi node khi xử lý file: {str(e)[:100]}...[/]")
-            continue
+        _paper_done(arxiv_id, ok)
 
     if not analyses:
         return {"analyses": [], "status": "analyze_failed", "error_message": "Không có file paper nào được trích xuất thành công sang JSON."}
@@ -672,7 +695,7 @@ def critique_node(state: ResearchState) -> dict:
 {source}
 
 [Literature Review]:
-{state['literature_review']}
+{state['literature_review'].split("## References")[0]}
 
 Evaluate based on:
 1. Citation Accuracy: Do [1], [2] correctly match the papers?
@@ -694,10 +717,10 @@ Set is_valid to false only for a wrong citation, a statement the source facts co
             is_valid = {"true": True, "false": False}.get(str(critique.get("is_valid")).lower())
             if is_valid is not None:
                 break
-            error = "Critic không trả về JSON có is_valid."
+            error = "The critic did not return a usable verdict."
         except Exception as e:
             print(f"[yellow]⚠️ Critic gặp lỗi: {e}[/]")
-            error = "Critic gặp lỗi, chi tiết ở cửa sổ terminal."
+            error = "The critic failed; the terminal window has the details."
             # Hết hạn mức của ngày thì chờ hàng chục phút, thử lại ngay là vô ích
             if "rate limit" not in str(e).lower() or "per day" in str(e).lower():
                 break
@@ -714,7 +737,7 @@ Set is_valid to false only for a wrong citation, a statement the source facts co
         try:
             local = _extract_json_from_text(get_llm("primary").call(prompt)) or {}
             if local.get("feedback"):
-                error += f" Model local nhận xét thay, hay chê nhầm nên chỉ để tham khảo: {local['feedback']}"
+                error += f" The local model commented instead. It often objects to correct text, so take this as a hint only: {local['feedback']}"
         except Exception as e:
             print(f"[yellow]⚠️ Model local cũng không nhận xét được: {e}[/]")
 
@@ -901,12 +924,14 @@ Return ONLY the Markdown content of the Literature Review. Do not include any co
         result = {"status": "completed"}
     except Exception as e:
         print("[red]❌ Không thể synthesize sau khi thử tất cả LLM.[/]")
+        # Bảng số chép nguyên từ paper: chỉ dành cho LLM đọc, không đăng lại
+        listing = format_analyses_for_llm([{**a, "result_tables": ""} for a in analyses])
         review = f"""# Literature Review: {topic}
 
-> ⚠️ **Lưu ý**: Quá trình tổng hợp tự động gặp lỗi kết nối hoặc lỗi LLM.
-> Bản này chỉ liệt kê {len(analyses)} paper đã phân tích.
+> ⚠️ **Note**: The review could not be written because every language model failed.
+> This is only a listing of the {len(analyses)} analyzed papers.
 
-{papers_text}"""
+{listing}"""
         result = {"status": "fallback", "error_message": str(e)}
 
     _save_review(review, report_path)

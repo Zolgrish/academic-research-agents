@@ -590,6 +590,18 @@ class CritiqueTest(unittest.TestCase):
         self.assertIn("not stated by the authors): Needs tuning", prompt)
         self.assertIn("Up-weights hard negatives.", prompt)
 
+    def test_critic_is_not_sent_the_generated_reference_list(self):
+        # Danh sách do code tạo từ metadata; gửi kèm từng làm prompt vượt 7000 token của Groq đúng 15 token
+        analyses = [{"arxiv_id": "2606.30093", "metadata": {"title": "Token Graphs", "authors": ["Susan Zhang"], "year": 2026}}]
+        review = nodes._with_references("Token graphs help [1].", analyses)
+        self.assertIn("arXiv:2606.30093", review)
+        with patch.object(type(get_llm()), "call", return_value='{"is_valid": true, "score": 9}') as call:
+            nodes.critique_node({"analyses": analyses, "literature_review": review})
+        prompt = call.call_args.args[0]
+        self.assertIn("Token graphs help [1].", prompt)
+        self.assertNotIn("## References", prompt)
+        self.assertNotIn("arXiv:2606.30093", prompt)
+
     def test_critic_checks_before_it_decides_and_errors_stay_in_the_terminal(self):
         with patch.object(type(get_llm()), "call", side_effect=RuntimeError("rejected in organization org_123")) as call:
             out = nodes.critique_node({"analyses": [], "literature_review": "draft"})
@@ -607,7 +619,7 @@ class CritiqueTest(unittest.TestCase):
             # Model local hay chê nhầm: không được duyệt bài, cũng không được bắt sửa bài
             self.assertEqual((out["critique_result"]["is_valid"], out["critique_result"]["score"], out["status"]), (None, None, "completed"))
             self.assertIn("Check [2].", out["critique_result"]["feedback"])
-            self.assertIn("tham khảo", out["critique_result"]["feedback"])
+            self.assertIn("hint only", out["critique_result"]["feedback"])
             self.assertEqual((call.call_count, sleep.call_count), (2, 0))
 
     def test_critic_waits_as_long_as_groq_asks(self):

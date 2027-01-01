@@ -258,6 +258,7 @@ def rag_query(query: str, top_k: int = 3, on_text=lambda text: None) -> dict:
             "answer": str,           # Câu trả lời tổng hợp
             "sources": list,         # Danh sách papers đã dùng
             "confidence": float      # Độ tin cậy (dựa trên similarity score)
+            "error": bool            # answer là câu báo lỗi, chi tiết ở terminal
         }
     """
     # Bước 1: Retrieve (Tìm papers liên quan)
@@ -265,9 +266,10 @@ def rag_query(query: str, top_k: int = 3, on_text=lambda text: None) -> dict:
     
     if not results:
         return {
-            "answer": "❌ Không tìm thấy thông tin liên quan trong Knowledge Base. Hãy chạy pipeline để nạp thêm papers.",
+            "answer": "❌ The library is empty. Run a review first to add papers.",
             "sources": [],
-            "confidence": 0.0
+            "confidence": 0.0,
+            "error": True
         }
     
     # Bước 2: Build context từ các paper đã tìm thấy
@@ -333,10 +335,12 @@ ANSWER:"""
             answer = answer.strip()
 
         except Exception as llm_err:
+            print(f"[red]❌ Lỗi khi gọi LLM: {llm_err}[/]")
             return {
-                "answer": f"❌ Lỗi khi gọi LLM: {str(llm_err)}",
+                "answer": "❌ The language model did not answer. The terminal window has the details.",
                 "sources": sources,
-                "confidence": 0.0
+                "confidence": 0.0,
+                "error": True
             }
         
         # === LỌC LẠI SOURCES CHỈ GIỮ LẠI NHỮNG PAPER ĐƯỢC AI TRÍCH DẪN TRONG CÂU TRẢ LỜI ===
@@ -359,12 +363,15 @@ ANSWER:"""
         return {
             "answer": answer,
             "sources": filtered_sources,  # Trả về danh sách đã lọc
-            "confidence": round(confidence, 2)
+            "confidence": round(confidence, 2),
+            "error": False
         }
         
     except Exception as e:
+        print(f"[red]❌ Lỗi khi tạo câu trả lời: {e}[/]")
         return {
-            "answer": f"❌ Lỗi khi tạo câu trả lời: {str(e)}",
+            "answer": "❌ The answer could not be written. The terminal window has the details.",
             "sources": sources,
-            "confidence": 0.0
+            "confidence": 0.0,
+            "error": True
         }

@@ -9,6 +9,7 @@ data/chunks/
 data/markdown/
 data/papers/*.pdf
 data/reports/*
+data/runs/
 *.pdf
 
 # 3. Python & uv

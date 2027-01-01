@@ -59,7 +59,7 @@ export function useSheet() {
 export function SourcePanel({ sheet, source, name, children }: { sheet: RefObject<HTMLDialogElement | null>; source: Source; name: string; children?: ReactNode }) {
   return (
     <>
-      <aside aria-label={name} className="sticky top-6 hidden max-h-[calc(100vh-3rem)] overflow-y-auto min-[900px]:block">
+      <aside aria-label={name} className="sticky top-[calc(var(--banner)+1.5rem)] hidden max-h-[calc(100vh-var(--banner)-3rem)] overflow-y-auto min-[900px]:block">
         <SourceCard source={source} />
         {children}
       </aside>

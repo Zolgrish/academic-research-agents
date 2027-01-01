@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { ApiError, startRun, stopRun, useRun } from '../api'
+import { ApiError, startRun, stopRun, useRun, type Player } from '../api'
 import { BackIcon, DownloadIcon, WarningIcon } from '../icons'
 import { Review } from '../Review'
 import { RouteMap } from '../RouteMap'
@@ -27,7 +27,7 @@ const FAILURE: Record<Step, string> = {
 
 export function RunPage() {
   const { id = '' } = useParams()
-  const { events, connection } = useRun(id)
+  const { events, connection, player } = useRun(id)
   const run = useMemo(() => buildRun(events), [events])
 
   useEffect(() => {
@@ -38,7 +38,7 @@ export function RunPage() {
     return (
       <main className="page py-16">
         <h1 className="text-3xl font-extrabold">This run could not be opened</h1>
-        <p className="mt-2 text-quiet">It does not exist, or the server is not running.</p>
+        <p className="mt-2 text-quiet">{player ? 'It is not part of this demo, or it could not be loaded.' : 'It does not exist, or the server is not running.'}</p>
         <Link to="/" className="link mt-4 inline-block">Back to all runs</Link>
       </main>
     )
@@ -52,16 +52,21 @@ export function RunPage() {
           <div className="mt-2 flex flex-col items-start justify-between gap-x-8 gap-y-3 min-[700px]:flex-row">
             <div className="min-w-0">
               <h1 className="text-[1.875rem] leading-tight font-extrabold tracking-tight text-balance wrap-anywhere">{run.topic}</h1>
-              <p className="mt-1 text-quiet"><span role="status">{summarize(run)}</span><Clock run={run} /></p>
+              <p className="mt-1 text-quiet"><span role="status">{summarize(run)}</span><Clock run={run} now={player?.now} /></p>
             </div>
-            {run.outcome ? run.draft && <Download run={run} /> : <Stop id={id} run={run} />}
+            {player ? (
+              <div className="flex flex-wrap gap-3">
+                <button type="button" className="button-quiet" onClick={player.ended ? player.replay : player.skip}>{player.ended ? 'Play again' : 'Skip to result'}</button>
+                {run.outcome && run.draft && <Download run={run} />}
+              </div>
+            ) : run.outcome ? run.draft && <Download run={run} /> : <Stop id={id} run={run} />}
           </div>
           {connection !== 'open' && !run.outcome && <p role="alert" className="mt-2 font-semibold">Connection lost. Trying again…</p>}
           <RouteMap run={run} />
         </div>
       </div>
       <div className="page py-8">
-        <Notice run={run} />
+        <Notice run={run} player={player} />
         {run.draft !== null && <Review run={run} />}
       </div>
     </main>
@@ -69,7 +74,7 @@ export function RunPage() {
 }
 
 /** Says, above the review, how far it can be trusted. */
-function Notice({ run }: { run: Run }) {
+function Notice({ run, player }: { run: Run; player?: Player }) {
   const { outcome, critique, lastStep } = run
   if (outcome && run.draft === null) {
     return (
@@ -78,11 +83,11 @@ function Notice({ run }: { run: Run }) {
           {outcome === 'failed' && lastStep ? FAILURE[lastStep] : outcome === 'interrupted' ? 'The server was shut down during this run, before a review was written.' : outcome === 'stopped' ? 'This run was stopped before a review was written.' : 'This run ended without a review.'}
           {outcome === 'failed' && ' The terminal window of the server has the details.'}
         </p>
-        <Again topic={run.topic} />
+        {!player && <Again topic={run.topic} />}
       </div>
     )
   }
-  if (run.draft === null) return <p className="text-quiet">The review appears here as soon as the first draft is written. You can close this page, the run goes on.</p>
+  if (run.draft === null) return <p className="text-quiet">The review appears here as soon as the first draft is written.{!player && ' You can close this page, the run goes on.'}</p>
   const text = outcome ? WARNING[outcome] : run.step === 'revise' ? 'The critic found mistakes in this draft. It is being corrected.' : 'This is a draft. The critic has not approved it yet.'
   if (!text) return null
   return (
@@ -97,13 +102,16 @@ function Notice({ run }: { run: Run }) {
   )
 }
 
-function Clock({ run }: { run: Run }) {
-  const [now, setNow] = useState(Date.now)
+/** now is given when the run is played back. */
+function Clock({ run, now: playedTo }: { run: Run; now?: number }) {
+  const [clock, setNow] = useState(Date.now)
+  const now = playedTo ?? clock
+  const ticking = !run.outcome && playedTo === undefined
   useEffect(() => {
-    if (run.outcome) return
+    if (!ticking) return
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [run.outcome])
+  }, [ticking])
   if (run.outcome === 'interrupted') return null // the log ends when the server was started again
   const seconds = Math.max(0, Math.round(((run.outcome ? Date.parse(run.lastAt) : now) - Date.parse(run.startedAt)) / 1000))
   return <span className="tabular-nums">{`, ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`}</span>

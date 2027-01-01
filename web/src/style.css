@@ -22,6 +22,8 @@
 .line-trunk { --line: var(--color-ink); }
 
 @layer base {
+  :root { --banner: 0px; }
+  .demo { --banner: 2.5rem; scroll-padding-top: var(--banner); }
   html { color: var(--color-ink); background: #fff; scrollbar-gutter: stable; accent-color: var(--color-ink); }
   body { line-height: 1.6; }
   button { cursor: pointer; }
@@ -69,6 +71,11 @@
   .review table:has(th:nth-child(5)) { min-width: 52rem; }
   .review :is(th, td) { padding: 0.6rem 1rem 0.5rem 0; border-bottom: 1px solid var(--color-rule); text-align: left; vertical-align: top; }
   .review th { font-weight: 800; border-bottom: 2px solid var(--color-ink); }
+
+  .banner { position: sticky; top: 0; z-index: 10; padding-block: 0.45rem; background: #fff; border-bottom: 1px solid var(--color-rule); font-size: 0.9375rem; }
+  .choice { width: 100%; min-height: 2.75rem; padding: 0.5rem 0.9rem; border: 2px solid var(--color-rule); border-radius: 0.5rem; background: #fff; text-align: left; }
+  .choice:hover { border-color: var(--color-quiet); }
+  .choice[aria-pressed="true"] { border-color: var(--color-ink); font-weight: 600; }
 
   .field { min-height: 2.75rem; padding-inline: 0.75rem; border: 2px solid var(--color-ink); border-radius: 0.5rem; background: #fff; font-weight: 400; }
   .field:disabled { border-color: var(--color-quiet); background: var(--color-ground); color: var(--color-quiet); }

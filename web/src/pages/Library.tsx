@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ApiError, OFFLINE, deletePapers, listPapers } from '../api'
+import { ApiError, DEMO, OFFLINE, deletePapers, listPapers } from '../api'
 import { arxivLink, filterPapers, paperFacts, type StoredPaper } from '../library'
 import { BY_AI, SourcePanel, useSheet, type Source } from '../Source'
 
@@ -43,9 +43,9 @@ export function Library() {
           <div className="flex flex-wrap items-start justify-between gap-x-8 gap-y-3">
             <div>
               <h1 className="text-[1.875rem] leading-tight font-extrabold tracking-tight">Library</h1>
-              <p className="mt-1 max-w-[62ch] text-quiet">Every paper the agents have read, with their notes. Ask answers from these papers.</p>
+              <p className="mt-1 max-w-[62ch] text-quiet">{DEMO ? 'The papers of the recorded runs, with the notes the agents took.' : 'Every paper the agents have read, with their notes. Ask answers from these papers.'}</p>
             </div>
-            {!!papers?.length && <DeleteAll total={papers.length} onDeleted={load} />}
+            {!DEMO && !!papers?.length && <DeleteAll total={papers.length} onDeleted={load} />}
           </div>
           {!!papers?.length && (
             <div className="mt-5 flex flex-col gap-3 min-[600px]:flex-row min-[600px]:items-end">

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import src.api.export as export
 import src.api.main as main
 import src.api.runs as runs
 import src.graph.nodes as nodes
@@ -462,6 +463,52 @@ class WebTest(unittest.TestCase):
         response = self.get(Path("no/such/folder"), "/")
         self.assertEqual(response.status_code, 503)
         self.assertIn("npm run build", response.text)
+
+
+class ExportTest(unittest.TestCase):
+    ANSWER = {"answer": "Graphs help [1].", "sources": [{"number": 1, "id": "p1", "title": "A"}], "confidence": 8.0, "error": False}
+    PAPERS = [{"id": "p1", "document": "Title:\nA", "title": "A"}]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name) / "demo"
+        folder = patch.object(runs, "RUNS_DIR", Path(tmp.name) / "runs")
+        folder.start()
+        self.addCleanup(folder.stop)
+        runs.RUNS_DIR.mkdir()
+        for run_id, topic in (("20270101_000000_000001", "old"), ("20270101_000000_000002", "new")):
+            runs._append(run_id, 1, "run_started", {"topic": topic})
+            runs._append(run_id, 2, "run_finished", {"outcome": "approved", "step": "critique"})
+
+    def export(self, ids, answer=None, papers=None):
+        with patch.object(export, "rag_query", return_value=answer or self.ANSWER), patch.object(export, "list_papers", return_value=papers or self.PAPERS):
+            export.export(ids, ["Why graphs?"], self.out)
+
+    def test_the_chosen_runs_answers_and_papers_are_written(self):
+        self.export(["20270101_000000_000001"])
+        self.export(["20270101_000000_000002"])  # xuất lại thì bỏ lượt không còn được chọn
+        read = lambda name: json.loads((self.out / name).read_text(encoding="utf-8"))
+        self.assertEqual([r["topic"] for r in read("runs.json")], ["new"])
+        self.assertEqual([f.name for f in (self.out / "runs").iterdir()], ["20270101_000000_000002.jsonl"])
+        events = [json.loads(line) for line in (self.out / "runs" / "20270101_000000_000002.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([e["type"] for e in events], ["run_started", "run_finished"])
+        self.assertEqual(read("answers.json"), [{"question": "Why graphs?", "answer": "Graphs help [1].", "sources": self.ANSWER["sources"]}])
+        self.assertEqual(read("papers.json"), self.PAPERS)
+
+    def test_nothing_is_written_when_something_private_would_get_out(self):
+        for text in (SECRET.replace("org_123", "org_01abc9def"), "key gsk_abc123", "see D:\\data\\x.md", "see C:/Users/me", "see /home/me/x", '"result_tables"'):
+            with self.subTest(text), self.assertRaises(SystemExit):
+                self.export(["20270101_000000_000001"], papers=[{"id": "p1", "document": text}])
+            self.assertFalse(self.out.exists())
+        self.export(["20270101_000000_000001"], papers=[{"id": "p1", "document": "https://arxiv.org/abs/1 and ratio 3:/4"}])
+        self.assertTrue(self.out.exists())
+
+    def test_a_failed_answer_or_an_unknown_run_stops_the_export(self):
+        for ids, answer in ((["20270101_000000_000001"], {**self.ANSWER, "error": True}), (["20200101_000000_000000"], self.ANSWER)):
+            with self.subTest(ids), self.assertRaises(SystemExit):
+                self.export(ids, answer)
+            self.assertFalse(self.out.exists())
 
 
 if __name__ == "__main__":

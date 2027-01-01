@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
-import { ApiError, OFFLINE, ask, getActiveRun, listPapers } from '../api'
+import { ApiError, OFFLINE, ask, getActiveRun, listAnswers, listPapers, type RecordedAnswer } from '../api'
 import { arxivLink, paperFacts, type AnswerSource, type StoredPaper } from '../library'
 import { Cited } from '../Review'
 import { BY_AI, type Source } from '../Source'
@@ -105,6 +105,38 @@ export function Ask({ exchanges: { list, start, remove, clear } }: { exchanges: 
         <div className="grid grid-cols-1 gap-12">
           {list.map((e) => <Answered key={e.id} exchange={e} papers={papers} retry={locked || writing ? null : () => { remove(e.id); start(e.question, e.topK) }} />)}
         </div>
+      </div>
+    </main>
+  )
+}
+
+/** The demo has no model to ask, so it shows questions that were answered before. */
+export function RecordedAsk() {
+  const [answers, setAnswers] = useState<RecordedAnswer[] | null>(null)
+  const [papers, setPapers] = useState<StoredPaper[] | null>(null)
+  const [chosen, setChosen] = useState(0)
+  const [problem, setProblem] = useState('')
+  useEffect(() => {
+    document.title = 'Ask, Academic Research Agents'
+    Promise.all([listAnswers().then(setAnswers), listPapers().then(setPapers)]).catch(() => setProblem(OFFLINE))
+  }, [])
+  const answer = answers?.[chosen]
+  return (
+    <main>
+      <div className="bg-ground">
+        <div className="page py-8">
+          <h1 className="text-[1.875rem] leading-tight font-extrabold tracking-tight">Ask the papers in the library</h1>
+          <p className="mt-1 max-w-[62ch] text-quiet">In the app you type your own question, and a local model answers it from the papers the agents have read. This demo has the answers to these questions.</p>
+          <ul className="mt-4 grid max-w-[46rem] gap-2">
+            {answers?.map(({ question }, i) => (
+              <li key={question}><button type="button" aria-pressed={i === chosen} className="choice" onClick={() => setChosen(i)}>{question}</button></li>
+            ))}
+          </ul>
+          <p role="alert" className="mt-3 font-semibold empty:hidden">{problem}</p>
+        </div>
+      </div>
+      <div className="page py-8">
+        {answer && <Answered key={chosen} exchange={{ id: chosen, question: answer.question, topK: 3, state: 'done', text: answer.answer, sources: answer.sources }} papers={papers} retry={null} />}
       </div>
     </main>
   )

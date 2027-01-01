@@ -1,14 +1,18 @@
 """API cho giao diện web. Chạy: python -m src.api.main"""
 import asyncio
+import mimetypes
 import queue
 import sys
 import threading
 import traceback
+from pathlib import Path as FilePath
 from typing import Annotated
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from fastapi.responses import PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -133,6 +137,20 @@ def delete_papers() -> None:
     if not deleted:
         print(message)
         raise HTTPException(500, "The library could not be deleted. The terminal window has the details.")
+
+
+def serve_web(app: FastAPI, folder: FilePath) -> None:
+    """Phục vụ giao diện đã build. Gọi sau khi khai báo mọi đường dẫn /api."""
+    mimetypes.add_type("text/javascript", ".js")  # registry của Windows có thể ghi là text/plain, trình duyệt sẽ không chạy
+    if folder.is_dir():
+        app.mount("/", StaticFiles(directory=folder, html=True))
+    else:
+        @app.get("/", include_in_schema=False)
+        def not_built() -> PlainTextResponse:
+            return PlainTextResponse("The web page is not built yet. In the web folder, run: npm install, then npm run build. Then restart this server.", 503)
+
+
+serve_web(app, FilePath(__file__).resolve().parents[2] / "web" / "dist")
 
 
 if __name__ == "__main__":

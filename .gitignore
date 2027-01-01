@@ -12,6 +12,9 @@ data/reports/*
 data/runs/
 *.pdf
 
+web/node_modules/
+web/dist/
+
 # 3. Python & uv
 __pycache__/
 *.py[cod]

@@ -1,0 +1,103 @@
+@import "tailwindcss";
+@import "@fontsource/overpass/400.css";
+@import "@fontsource/overpass/400-italic.css";
+@import "@fontsource/overpass/600.css";
+@import "@fontsource/overpass/800.css";
+
+@theme {
+  --font-sans: "Overpass", system-ui, sans-serif;
+  --color-ink: #14181f;
+  --color-quiet: #48505c;
+  --color-ground: #eef0f2;
+  --color-rule: #cfd4da;
+  --color-caution: #fff6d6;
+  --color-caution-rule: #d9b443;
+  --color-board-quiet: #b9c0cb;
+}
+
+/* One colour per paper. Used for nothing else, and never without a number or a name. */
+.line-0 { --line: #0b5fc0; }
+.line-1 { --line: #c4302b; }
+.line-2 { --line: #0d7a4f; }
+.line-trunk { --line: var(--color-ink); }
+
+@layer base {
+  html { color: var(--color-ink); background: #fff; accent-color: var(--color-ink); }
+  body { line-height: 1.6; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  ::selection { background: var(--color-ink); color: #fff; }
+  :focus-visible { outline: 3px solid var(--color-ink); outline-offset: 3px; }
+  header :focus-visible, .board :focus-visible { outline-color: #fff; outline-offset: -3px; }
+}
+
+@layer components {
+  .page { width: 100%; max-width: 1240px; margin-inline: auto; padding-inline: clamp(1rem, 3vw, 2rem); }
+  .link { text-decoration: underline; text-underline-offset: 0.2em; text-decoration-thickness: 1px; }
+  .link:hover { text-decoration-thickness: 2px; }
+  .button, .button-quiet { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; border-radius: 0.5rem; font-weight: 600; transition: background-color 150ms; }
+  .button { background: var(--color-ink); color: #fff; }
+  .button:hover:not(:disabled) { background: #333b47; }
+  .button-quiet { flex: none; min-height: 2.75rem; padding-inline: 1rem; border: 2px solid var(--color-ink); background: #fff; }
+  .button-quiet:hover:not(:disabled) { background: var(--color-ground); }
+  .button:disabled { background: var(--color-quiet); }
+  .button-quiet:disabled { border-color: var(--color-quiet); color: var(--color-quiet); }
+
+  .bullet { display: inline-grid; place-items: center; flex: none; width: 1.4rem; height: 1.4rem; border-radius: 50%; background: var(--line); color: #fff; font-size: 0.8125rem; font-weight: 800; line-height: 1; padding-top: 0.15em; }
+  .cite { position: relative; margin-inline: 3px; vertical-align: 0.1em; }
+  .cite::before { content: ""; position: absolute; inset: -0.5rem -0.25rem; }
+  .cite:hover { filter: brightness(0.8); }
+  aside .cite[aria-pressed="true"] { box-shadow: 0 0 0 1px #fff, 0 0 0 3px var(--color-ink); }
+  .plate { background: var(--line); color: #fff; padding: 0.875rem 1rem; }
+
+  .review { min-width: 0; width: 100%; max-width: 68ch; overflow-wrap: anywhere; } /* without min-width: 0 a wide table widens the page */
+  .review > * + * { margin-top: 0.9em; }
+  .review :is(h2, h3, h4) { font-weight: 800; line-height: 1.25; text-wrap: balance; }
+  .review h2 { font-size: 1.5rem; margin-top: 1.6em; }
+  .review h3 { font-size: 1.1875rem; margin-top: 1.5em; }
+  .review > :first-child { margin-top: 0; }
+  .review ul { list-style: disc; padding-left: 1.4em; }
+  .review ol { list-style: decimal; padding-left: 1.4em; }
+  .review li + li { margin-top: 0.4em; }
+  .review strong { font-weight: 800; }
+  .review a { text-decoration: underline; }
+  .review code { font-size: 0.9em; }
+  .review blockquote { background: var(--color-ground); padding: 0.75rem 1rem; border-radius: 0.5rem; }
+  .review hr { border-color: var(--color-rule); margin-block: 1.6em; }
+  .review .scroller { overflow-x: auto; }
+  .review table { min-width: 52rem; border-collapse: collapse; font-size: 0.9375rem; line-height: 1.45; font-variant-numeric: tabular-nums; overflow-wrap: normal; }
+  .review :is(th, td) { padding: 0.6rem 1rem 0.5rem 0; border-bottom: 1px solid var(--color-rule); text-align: left; vertical-align: top; }
+  .review th { font-weight: 800; border-bottom: 2px solid var(--color-ink); }
+
+  .sheet { width: 100%; max-width: none; max-height: 80dvh; margin: auto 0 0; border-radius: 1rem 1rem 0 0; background: #fff; color: inherit; overflow-y: auto; }
+  .sheet::backdrop { background: rgb(20 24 31 / 0.55); }
+
+  .board { background: var(--color-ink); color: #fff; border-radius: 0.5rem; overflow: hidden; }
+  .board li + li { border-top: 1px solid #3a414c; }
+  .board a { display: grid; gap: 0 1.5rem; padding: 0.8rem 1.25rem; }
+  .board a:hover { background: #262c36; }
+  @media (width >= 700px) { .board a { grid-template-columns: 8.5rem minmax(0, 1fr) auto; } }
+}
+
+/* The map */
+.track text { font-size: 15px; font-weight: 600; fill: var(--color-ink); }
+.track .quiet { font-weight: 400; font-size: 14px; fill: var(--color-quiet); }
+.track .number { fill: #fff; font-weight: 800; font-size: 14px; }
+.track path { fill: none; stroke: var(--line); stroke-width: 9; stroke-linecap: round; stroke-linejoin: round; }
+.track .ahead { opacity: 0.22; }
+.track .piece { stroke-dasharray: 1; stroke-dashoffset: 1; visibility: hidden; transition: stroke-dashoffset 700ms cubic-bezier(0.16, 1, 0.3, 1); }
+.track .piece.on { stroke-dashoffset: 0; visibility: visible; }
+.track .return { stroke: var(--color-ink); stroke-width: 5; stroke-dasharray: 0.1 10; }
+.track .buffer { stroke-width: 7; }
+.track .start { fill: var(--line); }
+.station :is(rect, path), .track circle.station { fill: #fff; stroke: var(--color-ink); stroke-width: 4; }
+.station.waiting rect, .track circle.station.waiting { stroke: #78818d; stroke-width: 2.5; }
+.station.active rect, .track circle.station.approved { fill: var(--color-ink); }
+.station.failed path { stroke-width: 3; }
+.station .pulse { fill: none !important; stroke-width: 3; transform-box: fill-box; transform-origin: center; animation: pulse 1.8s ease-out infinite; }
+@keyframes pulse { from { opacity: 0.7; transform: scale(0.85); } to { opacity: 0; transform: scale(1.35); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .track .piece { transition: none; }
+  .station .pulse { animation: none; opacity: 0.5; }
+}

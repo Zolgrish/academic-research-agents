@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ba hướng thiết kế</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Be+Vietnam+Pro:wght@400;500;600&family=Overpass:wght@400;600;800&display=swap">
+<style>
+*{box-sizing:border-box;margin:0}
+body{font:15px/1.6 "Be Vietnam Pro",sans-serif;color:#111}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid #1259c3;outline-offset:2px}
+.pick{position:sticky;top:0;z-index:9;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 16px;background:#111;color:#fff;font-size:13px}
+.pick button{background:none;border:1px solid #777;border-radius:6px;padding:5px 12px}
+.pick button[aria-pressed=true]{background:#fff;color:#111;border-color:#fff}
+.pick span{margin-left:auto;color:#bbb}
+.d{display:none;min-height:calc(100vh - 48px)}.d.on{display:block}
+h1,h2{line-height:1.2;text-wrap:balance}
+p+p{margin-top:.9em}
+.cite{border:0;padding:0;background:none}
+
+/* A: transit map. One colour per paper, everywhere. */
+.a{--l1:#0b5fc0;--l2:#c4302b;--l3:#0d7a4f;background:#fff;font-family:Overpass,sans-serif;font-size:16px}
+.a header{display:flex;align-items:center;gap:28px;padding:14px 32px;background:#14181f;color:#fff}
+.a header b{font-size:18px;font-weight:800}
+.a header nav{display:flex;gap:22px;margin-left:auto}.a nav i{font-style:normal;color:#b9c0cb}.a nav i.on{color:#fff;border-bottom:3px solid #fff}
+.a .map{background:#eef0f2;padding:22px max(32px,calc(50% - 588px)) 10px}
+.a .map h1{font-size:30px;font-weight:800;letter-spacing:-.01em}
+.a .map .sub{color:#48505c;margin-top:2px}
+.a svg{display:block;width:100%;height:auto;margin-top:6px}
+.a svg text{font-family:Overpass,sans-serif;font-size:14px;font-weight:600;fill:#14181f}
+.a svg .s{font-weight:400;fill:#48505c;font-size:13px}
+.a .cols{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:44px;max-width:1240px;margin:auto;padding:32px}
+.a article{max-width:68ch}.a article h2{font-size:23px;font-weight:800;margin:1.5em 0 .5em}.a article h2:first-child{margin-top:0}
+.a .cite{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;color:#fff;font-weight:800;font-size:13px;vertical-align:2px;line-height:1;padding-top:2px}
+.c1{background:var(--l1)}.c2{background:var(--l2)}.c3{background:var(--l3)}
+.a .cite.sel{outline:2px solid #14181f;outline-offset:1px;margin:0 3px}
+.a aside .top{background:var(--l1);color:#fff;padding:16px 18px;border-radius:8px 8px 0 0}
+.a aside .top strong{display:block;font-size:19px;line-height:1.25;font-weight:800;margin-top:6px}
+.a aside .bd{border:1px solid #cfd4da;border-top:0;border-radius:0 0 8px 8px;padding:16px 18px}
+.a dt{font-weight:800;margin-top:12px}.a dt:first-child{margin-top:0}.a dd{margin:0}
+.a table{border-collapse:collapse;width:100%;margin-top:10px;font-variant-numeric:tabular-nums}.a td,.a th{padding:7px 8px 5px 0;border-bottom:1px solid #cfd4da;text-align:left;font-weight:400}.a th{color:#48505c}.a td.n,.a th.n{text-align:right}
+
+/* B: peer-reviewed manuscript with margin notes */
+.b{--red:#c01f2e;--blue:#1f4fa3;background:#dfe5e6;font-family:"IBM Plex Sans",sans-serif;padding:0 0 60px}
+.b header{display:flex;gap:26px;align-items:baseline;padding:18px 36px;color:#1c2426}
+.b header b{font:600 20px "Source Serif 4",serif}.b header nav{display:flex;gap:20px;margin-left:auto}.b nav i{font-style:normal;color:#48565a}.b nav i.on{color:#1c2426;font-weight:600}
+.b .sheet{display:grid;grid-template-columns:200px minmax(0,1fr) 270px;max-width:1240px;margin:10px auto 0;background:#fff;box-shadow:0 10px 34px -14px #1c242655}
+.b .l,.b .r{padding:120px 20px 30px;font-size:13.5px;line-height:1.5}.b .l{text-align:right;color:var(--blue)}
+.b .l b{display:block;color:var(--blue)}.b .l div+div{margin-top:26px}
+.b article{font:18px/1.62 "Source Serif 4",serif;padding:44px 26px 60px;max-width:70ch}
+.b h1{font:600 38px/1.12 "Source Serif 4",serif}.b h2{font:600 23px/1.2 "Source Serif 4",serif;margin:1.4em 0 .4em}
+.b .st{font:14px "IBM Plex Sans";color:#48565a;margin:10px 0 24px}
+.b .cite{color:var(--blue);font-weight:600}
+.b del{color:var(--red);text-decoration-thickness:2px}.b ins{color:var(--red);text-decoration:none;font-weight:600}
+.b .r{color:var(--red)}.b .r div{margin-top:110px}.b .r div:first-child{margin-top:150px}.b .r b{display:block}
+.b mark{background:none;border-bottom:2px solid var(--red);color:inherit}
+
+/* C: library stacks, papers as book spines */
+.c{background:#0f3d33;color:#f2f5ee;font-family:"Be Vietnam Pro",sans-serif}
+.c header{display:flex;gap:26px;padding:20px 36px;align-items:center}.c header b{font:700 21px "Bricolage Grotesque"}.c nav{display:flex;gap:20px;margin-left:auto}.c nav i{font-style:normal;color:#b9d0c6}.c nav i.on{color:#fff;font-weight:600}
+.c .shelf{display:flex;align-items:flex-end;gap:5px;height:260px;padding:0 36px;border-bottom:12px solid #092820;overflow:hidden}
+.c .bk{writing-mode:vertical-rl;transform:rotate(180deg);padding:14px 9px;font:500 14px/1.15 "Bricolage Grotesque";color:#10201b;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border:0;text-align:left}
+.c .bk.s{font-weight:700;font-size:17px;padding:16px 15px}
+.c .cols{display:grid;grid-template-columns:330px minmax(0,1fr);max-width:1240px;margin:auto;padding:38px 36px 60px;gap:54px}
+.c h1{font:700 42px/1.05 "Bricolage Grotesque";letter-spacing:-.02em}.c .m{color:#b9d0c6;margin-top:14px}
+.c .leg{margin-top:26px;display:grid;gap:14px}.c .leg div{display:grid;grid-template-columns:14px 1fr;gap:12px;line-height:1.4}.c .leg span{border-radius:2px}
+.c article{background:#fbfcf9;color:#14211d;padding:34px 40px;border-radius:4px;font-size:16px;line-height:1.7}.c article>*{max-width:66ch}.c h2{font:700 24px "Bricolage Grotesque";margin:1.4em 0 .4em}.c h2:first-child{margin-top:0}
+.c .cite{padding:0 6px;border-radius:3px;font-weight:600;color:#10201b}
+@media(max-width:900px){.a .cols,.c .cols,.b .sheet{grid-template-columns:minmax(0,1fr)}.b .l,.b .r{padding:16px 26px;text-align:left}.b .r div,.b .r div:first-child{margin-top:12px}.b .l{order:2}.b .r{order:3}header{flex-wrap:wrap;padding-inline:16px!important}.a .map{overflow-x:auto;padding-inline:16px}.a svg{min-width:820px}.pick span{margin:0}.b article{padding:26px}.c article{padding:24px}}
+</style></head><body>
+<div class="pick" role="group" aria-label="Chọn hướng"><button data-d="a" aria-pressed="true">A. Bản đồ tuyến</button><button data-d="b" aria-pressed="false">B. Bản thảo phản biện</button><button data-d="c" aria-pressed="false">C. Kệ sách</button><span>Hình mẫu, nội dung minh họa. Chưa phải sản phẩm.</span></div>
+
+<section class="d a on" id="a">
+<header><b>Academic Research Agents</b><nav><i class="on">Nghiên cứu</i><i>Hỏi đáp</i><i>Kho paper</i></nav></header>
+<div class="map"><h1>Retrieval-augmented generation</h1><p class="sub">3 paper, sửa 1 lần, Critic đã duyệt 9/10</p>
+<svg viewBox="0 0 1200 215" role="img" aria-label="Ba paper đi qua các bước tìm, đọc, phân tích, rồi nhập lại thành bài review; Critic trả về sửa một lần trước khi duyệt">
+<g fill="none" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+<path stroke="#0b5fc0" d="M70 60H590L640 101H760"/><path stroke="#c4302b" d="M70 110H760"/><path stroke="#0d7a4f" d="M70 160H590L640 119H760"/>
+<path stroke="#14181f" d="M760 110H1130"/><path stroke="#14181f" stroke-width="5" stroke-dasharray="1 10" d="M930 110V150Q930 168 912 168H778Q760 168 760 150V110"/></g>
+<g fill="#fff" stroke="#14181f" stroke-width="4"><g id="st"><circle cx="70" cy="60" r="9"/><circle cx="70" cy="110" r="9"/><circle cx="70" cy="160" r="9"/><circle cx="300" cy="60" r="9"/><circle cx="300" cy="110" r="9"/><circle cx="300" cy="160" r="9"/><circle cx="530" cy="60" r="9"/><circle cx="530" cy="110" r="9"/><circle cx="530" cy="160" r="9"/></g>
+<rect x="746" y="88" width="28" height="44" rx="14"/><rect x="916" y="88" width="28" height="44" rx="14"/><circle cx="1130" cy="110" r="15" fill="#14181f"/></g>
+<text x="56" y="30">Tìm paper</text><text x="286" y="30">Đọc PDF</text><text x="516" y="30">Phân tích</text><text x="720" y="74">Viết review</text><text x="896" y="74">Phản biện</text><text x="1090" y="74">Đã duyệt</text>
+<text class="s" x="776" y="190">Trả về sửa: 5/10</text><text class="s" x="88" y="50">RAG, 2020</text><text class="s" x="88" y="100">RAG-Anything, 2025</text><text class="s" x="88" y="150">SoK: Agentic RAG, 2026</text></svg></div>
+<div class="cols"><article><h2>Gains over earlier systems</h2><p>For open-domain question answering, RAG-Sequence reaches 44.5 on Natural Questions against 41.5 for DPR <button class="cite c1 sel" aria-label="Nguồn 1">1</button>. TriviaQA is an exception: on the standard test set DPR scores 57.9, above the 56.8 of RAG-Sequence.</p><p>On DocBench, RAG-Anything has an overall accuracy of 63.4, against 61.0 for MMGraphRAG and 58.4 for LightRAG <button class="cite c2" aria-label="Nguồn 2">2</button>. It does not lead in every domain: MMGraphRAG is ahead in Government.</p><h2>Memory structure</h2><p>RAG-Token can use a different document for each token <button class="cite c1" aria-label="Nguồn 1">1</button>, while RAG-Anything builds a dual graph over text and other modalities <button class="cite c2" aria-label="Nguồn 2">2</button>. Agentic systems move the retrieval decision into the model itself <button class="cite c3" aria-label="Nguồn 3">3</button>.</p></article>
+<aside><div class="top">Nguồn 1, 2020<strong>Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks</strong></div><div class="bd"><dl><dt>Phương pháp</dt><dd>Pre-trained retriever kết hợp seq2seq generator</dd><dt>Kết quả được trích</dt></dl><table><tr><th>Natural Questions</th><th class="n">EM</th></tr><tr><td>RAG-Sequence</td><td class="n"><b>44.5</b></td></tr><tr><td>RAG-Token</td><td class="n">44.1</td></tr><tr><td>DPR</td><td class="n">41.5</td></tr></table></div></aside></div></section>
+
+<section class="d b" id="b"><header><b>Academic Research Agents</b><nav><i class="on">Nghiên cứu</i><i>Hỏi đáp</i><i>Kho paper</i></nav></header>
+<div class="sheet"><div class="l"><div style="margin-top:110px"><b>[1] Lewis và cộng sự, 2020</b>RAG for Knowledge-Intensive NLP Tasks</div><div style="margin-top:80px"><b>[2] Guo và cộng sự, 2025</b>RAG-Anything: All-in-One RAG Framework</div></div>
+<article><h1>Retrieval-augmented generation</h1><p class="st">Bản sửa lần 1. Critic đã duyệt, 9/10.</p><h2>Gains over earlier systems</h2><p>For open-domain question answering, RAG-Sequence reaches 44.5 on Natural Questions against 41.5 for DPR <button class="cite">[1]</button>. <del>It outperforms DPR on every dataset.</del> <ins>TriviaQA is an exception: DPR scores 57.9, above the 56.8 of RAG-Sequence.</ins></p><p>On DocBench, RAG-Anything has an overall accuracy of 63.4, against 61.0 for MMGraphRAG and 58.4 for LightRAG <button class="cite">[2]</button>. <mark>It does not lead in every domain</mark>: MMGraphRAG is ahead in Government.</p><h2>Memory structure</h2><p>RAG-Token can use a different document for each token <button class="cite">[1]</button>, while RAG-Anything builds a dual graph over text and other modalities <button class="cite">[2]</button>.</p></article>
+<div class="r"><div><b>Critic, lượt 1</b>Sai so với bảng kết quả: trên TriviaQA, DPR cao hơn. Đã sửa.</div><div><b>Critic, lượt 2</b>Đúng. Government: 64.9 so với 61.5.</div></div></div></section>
+
+<section class="d c" id="c"><header><b>Academic Research Agents</b><nav><i class="on">Nghiên cứu</i><i>Hỏi đáp</i><i>Kho paper</i></nav></header>
+<div class="shelf" id="shelf" aria-label="Kho paper"></div>
+<div class="cols"><div><h1>Retrieval-augmented generation</h1><p class="m">3 paper vừa lấy khỏi kệ. Critic đã duyệt, 9/10.</p><div class="leg"><div><span style="background:#ffb52e"></span>RAG for Knowledge-Intensive NLP Tasks, 2020</div><div><span style="background:#ff8fa8"></span>RAG-Anything: All-in-One RAG Framework, 2025</div><div><span style="background:#8fd0ff"></span>SoK: Agentic RAG, 2026</div></div></div>
+<article><h2>Gains over earlier systems</h2><p>For open-domain question answering, RAG-Sequence reaches 44.5 on Natural Questions against 41.5 for DPR <button class="cite" style="background:#ffb52e">1</button>. TriviaQA is an exception: on the standard test set DPR scores 57.9, above the 56.8 of RAG-Sequence.</p><p>On DocBench, RAG-Anything has an overall accuracy of 63.4, against 61.0 for MMGraphRAG and 58.4 for LightRAG <button class="cite" style="background:#ff8fa8">2</button>.</p><h2>Memory structure</h2><p>Agentic systems move the retrieval decision into the model itself <button class="cite" style="background:#8fd0ff">3</button>.</p></article></div></section>
+<script>
+const T=["What is the Role of Small Models","LLMs Meet NLP","Spark NLP","RAG for Knowledge-Intensive NLP","MoE-Lens","Survey of Mixture-of-Experts","Long Tail of Footnotes","Overview of LLMs","RAG-Anything","NLLG arXiv Report","Survey of RAG","Engineering the RAG Stack","Self-eXplainable AI","DynamicMind","SoK: Agentic RAG","Thinking Mode Benchmark","Systematic Review of RAG","Thinking LLMs","NLP State of the Art","LLM Intelligent Agents"];
+const P={3:"#ffb52e",8:"#ff8fa8",14:"#8fd0ff"},Q=["#5f9c86","#7fb39f","#4b8571","#97c2b0"];
+document.getElementById("shelf").innerHTML=T.map((t,i)=>`<button class="bk ${P[i]?"s":""}" style="background:${P[i]||Q[(i*7)%4]};height:${P[i]?246:150+(i*37)%60}px">${t}</button>`).join("");
+const go=k=>{document.querySelectorAll(".d").forEach(s=>s.classList.toggle("on",s.id===k));document.querySelectorAll(".pick button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.d===k));scrollTo(0,0)};
+document.querySelectorAll(".pick button").forEach(b=>b.onclick=()=>{location.hash=b.dataset.d;go(b.dataset.d)});
+if(/^#[abc]$/.test(location.hash))go(location.hash[1]);
+</script></body></html>

@@ -12,6 +12,7 @@ from unittest.mock import patch
 os.environ.update(OTEL_SDK_DISABLED="true", CREWAI_DISABLE_TELEMETRY="true", ANONYMIZED_TELEMETRY="False")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import src.api.main as main
@@ -440,6 +441,27 @@ class ApiTest(RunsCase):
                 self.assertEqual(response.status_code, status)
                 self.assertNotIn("org_123", response.text)
             self.wait()
+
+
+class WebTest(unittest.TestCase):
+    def get(self, folder, path):
+        app = FastAPI()
+        main.serve_web(app, folder)
+        return TestClient(app).get(path)
+
+    def test_the_built_page_is_served(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "index.html").write_text("<p>page", encoding="utf-8")
+            (Path(tmp) / "app.js").write_text("1", encoding="utf-8")
+            self.assertIn("<p>page", self.get(Path(tmp), "/").text)
+            # Registry của Windows có thể ghi .js là text/plain, khi đó trình duyệt không chịu chạy
+            with patch.dict("mimetypes.types_map", {".js": "text/plain"}):
+                self.assertTrue(self.get(Path(tmp), "/app.js").headers["content-type"].startswith("text/javascript"))
+
+    def test_without_a_build_the_page_says_what_to_do(self):
+        response = self.get(Path("no/such/folder"), "/")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("npm run build", response.text)
 
 
 if __name__ == "__main__":

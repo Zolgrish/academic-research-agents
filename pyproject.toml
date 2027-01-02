@@ -27,7 +27,6 @@ dependencies = [
     "pymupdf4llm>=0.0.14",
     "pymupdf-layout>=0.0.1",  # Thêm layout model cho PyMuPDF
     "chromadb>=1.1.1",
-    "streamlit>=1.58.0",
     "fastapi==0.141.1",  # bản mới hơn đòi opentelemetry-api khác với bản CrewAI cần
     "uvicorn>=0.48.0",
 ]

@@ -58,7 +58,7 @@ A local model on the graphics card finds papers, takes the notes and answers que
 - **A page reload loses nothing.** Each run is written to an event log as it happens. The page replays the log and then follows it live.
 - **Bad revisions are thrown away.** If a model's answer is cut off halfway, the app keeps the previous complete draft.
 - **It works within free limits.** When Groq's per-minute limit is reached, the critic waits and tries again. The PDF reader and the local model take turns on one graphics card.
-- **Tested without AI.** 150 automated tests (111 Python, 39 TypeScript) run without a model, a network connection or a graphics card.
+- **Tested without AI.** 139 automated tests (100 Python, 39 TypeScript) run without a model, a network connection or a graphics card.
 
 | Part | Built with |
 | --- | --- |
@@ -143,8 +143,6 @@ npm test
 | [`web`](web) | The web page and the recorded demo |
 | [`tests`](tests) | The Python tests |
 | [`docs`](docs) | [Architecture](docs/architecture.md), [PDF parser comparison](docs/pdf-parser-benchmark.md), [API comparison](docs/api-comparision.md) |
-
-`app.py` is the first version of the interface, made with Streamlit. It still works: `uv run streamlit run app.py`.
 
 ## Author
 

@@ -7,7 +7,6 @@ from src.graph.nodes import (
     synthesize_node,
     revise_node,
     critique_node,
-    MAX_REVISIONS,  # app.py import lại từ đây
 )
 
 # === CONDITIONAL ROUTING FUNCTIONS ===

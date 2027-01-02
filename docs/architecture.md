@@ -1,379 +1,105 @@
 # Architecture
 
-## 1. System Overview
+How the parts of Academic Research Agents fit together, and why they are built this way. For what the app does and how to run it, see the [README](../README.md).
 
-**Academic Research Agents** is a modular multi-agent system for academic paper search, parsing, analysis, literature review synthesis, and semantic retrieval.
+## The parts
 
-The architecture is organized around four major layers:
+```mermaid
+flowchart LR
+    page[Web page<br>web/] -- HTTP and<br>live events --> api[API<br>src/api/]
+    api --> graph1[Workflow<br>src/graph/]
+    graph1 --> agents[Agents and tools<br>src/agents/, src/tools/]
+    api --> log[(Event logs<br>data/runs/)]
+    api --> db[(Library<br>data/chroma_db/)]
+    graph1 --> db
+```
 
-1. **User Interface Layer**  
-   Streamlit application used to trigger research workflows and inspect outputs.
+| Part | Job |
+| --- | --- |
+| `web/` | The React page: start a run and follow it, ask questions, browse the library |
+| `src/api/` | The FastAPI server: starts and stops runs, streams their events, answers questions, lists and deletes papers. It also serves the built page |
+| `src/graph/` | The LangGraph workflow: one function per step, and the rules for what comes next |
+| `src/agents/` | Three CrewAI agents: search, analyzer and synthesizer |
+| `src/tools/` | DuckDuckGo search, PDF download and parsing, and picking the useful sections out of a paper |
+| `src/models/` | The Pydantic schema that every paper analysis must fit |
+| `src/utils/` | Which model does which job, and the ChromaDB library |
 
-2. **Orchestration Layer**  
-   LangGraph-based workflow that coordinates agents and routes state between nodes.
+## One run, step by step
 
-3. **Intelligence Layer**  
-   Specialized agents responsible for search, parsing, analysis, synthesis, and critique.
+The steps share one state (`src/graph/state.py`). If search, reading or analysis ends with nothing usable, the run stops there as failed.
 
-4. **Storage and Retrieval Layer**  
-   Local document storage, Markdown extraction, and ChromaDB vector persistence.
+1. **Search.** The search agent looks for three papers. Only arXiv IDs that the search tool really returned are accepted, because models like to invent them. If there are too few, the topic is searched directly. Title, authors, year and venue come from each paper's arXiv page.
+2. **Parse.** The PDFs are downloaded and turned into Markdown with Marker. If Marker fails, PyMuPDF4LLM is used. Text recognition runs only on PDFs that have almost no text in them. Papers that were parsed before are not parsed again.
+3. **Analyze.** The analyzer fills in the schema for each paper. Code then checks its answer: names of datasets, baselines and metrics that do not appear in the paper are dropped, and the result tables are copied from the paper instead of being retold by the model. Each paper is saved to the library as soon as it is analyzed.
+4. **Synthesize.** The synthesizer writes the review from the analyses. The reference list is added by code, from the arXiv details.
+5. **Critique.** The critic is a single model call that compares the review with the same analyses. It returns a verdict, a score and the mistakes it found. Code also checks the improvements claimed in the review against the numbers in the source.
+6. **Revise.** If there are mistakes, the synthesizer's model rewrites the review and the critic reads it again, up to two times. A revision that was cut off is refused, and the previous draft is kept.
 
-This layered design keeps the system extensible, testable, and easy to modify by separating user interaction, workflow control, reasoning, and persistence.
+A run ends in one of these ways:
 
----
+| Outcome | Meaning |
+| --- | --- |
+| `approved` | The critic found no mistakes |
+| `not_approved` | There were still mistakes after two revisions |
+| `unverified` | The critic could not give a verdict |
+| `revision_failed` | The revision could not be written, so the draft before it is shown |
+| `failed` | A step ended with nothing usable |
+| `stopped` | The user stopped it |
+| `interrupted` | The server was shut down during the run |
 
-## 2. Architectural Goals
+## Which model does what
 
-The project is designed to:
+| Job | Model | If it fails |
+| --- | --- | --- |
+| Search | Qwen 2.5 14B on Ollama | |
+| Analysis | Qwen 2.5 14B on Ollama | Qwen 3.8 27B on Groq, with a shorter version of the paper |
+| Writing | GPT-OSS 120B on Groq | Qwen 2.5 14B on Ollama |
+| Revising | GPT-OSS 120B on Groq | The previous draft is kept |
+| Critique | Qwen 3.8 27B on Groq | The local model comments, and the review is marked as not verified |
+| Questions | Qwen 2.5 14B on Ollama | |
+| Embeddings | nomic-embed-text on Ollama, on the processor | |
 
-- automate the academic literature review workflow
-- support multi-step reasoning over research papers
-- minimize manual paper handling
-- keep the system mostly local and reproducible
-- allow fallback strategies when one service fails
-- preserve previously analyzed papers for later semantic search
+Reading whole papers takes many tokens, so it runs on the local model, which has no quota. Writing and checking need a stronger model but fewer tokens, so they fit in Groq's free tier.
 
----
+The local model may comment on a review but never approve it or ask for a revision. In a small test with two correct and two wrong reviews, it rejected all four.
 
-## 3. High-Level Components
+Without a Groq key, the local model does every job, so a review is not reliably checked.
 
-## 3.1 Streamlit UI (`app.py`)
+## Events instead of a progress bar
 
-The Streamlit app is the entry point for interactive use.
+Each run is one file in `data/runs/`, with one JSON event per line: a step started, papers were found, a paper is done, a draft, a critique, the run finished. The API sends the same events to the page as server-sent events.
 
-### Responsibilities
-- accept user queries or research topics
-- trigger the paper search and analysis pipeline
-- display parsed paper content and structured outputs
-- render the synthesized literature review
-- expose semantic search over the local knowledge base
+This one file covers several needs:
 
-### Why it exists
-It provides a simple front end for non-technical users and allows fast manual testing during development.
+- A page that is reloaded or loses its connection asks for the events after the last one it saw.
+- The list of past runs is read from the files.
+- The online demo plays back exported copies of them (`src/api/export.py`).
 
----
+Error details and tables copied from papers stay out of the events, because those can contain account details or copyrighted material.
 
-## 3.2 Workflow Orchestration (`src/graph/`)
+## One graphics card
 
-The orchestration layer is built with LangGraph.
+Marker and the local model do not fit in 12 GB of video memory together. The workflow unloads Ollama's model before parsing and frees Marker afterwards. The API has one lock for the card, so a run, a question and deleting the library never overlap. A second request gets the answer "busy" instead of waiting.
 
-### Main files
-- `state.py` — defines the shared workflow state
-- `nodes.py` — contains processing nodes
-- `workflow.py` — builds the graph and defines transitions
+## Where data is kept
 
-### Responsibilities
-- pass structured state between steps
-- decide which agent or tool runs next
-- support fallback and retry logic
-- manage critique/revision loops
+| Folder | Contents |
+| --- | --- |
+| `data/papers/` | Downloaded PDFs |
+| `data/markdown/` | The text of each paper |
+| `data/reports/` | One review per run |
+| `data/runs/` | One event log per run |
+| `data/chroma_db/` | The library: the analysis of each paper, searchable by meaning |
 
-### Design benefit
-Instead of a single monolithic script, the pipeline is broken into reusable nodes, which makes debugging and extension much easier.
+For a question, the library returns the closest papers, and papers named in the question come first. The local model answers from their analyses and cites them by number.
 
----
+## Safety
 
-## 3.3 Agent Layer (`src/agents/`)
+The app has no login. The server listens only on `127.0.0.1`, refuses requests meant for other host names, and accepts changes only as JSON, which a web page from another site cannot send without permission.
 
-The agent layer contains specialized roles.
+## Limits
 
-### Search Agent
-Finds candidate academic papers using web-based search and academic search strategies.
-
-### Analyzer Agent
-Extracts structured information from each paper and converts it into a standardized schema.
-
-### Synthesizer Agent
-Combines multiple paper analyses into a coherent literature review.
-
-### Critic
-A single LLM call in `critique_node`. Checks the generated synthesis for weak claims, missing support, or low-quality output, then triggers revision if needed.
-
-### Architectural benefit
-Each agent has one clear responsibility, which aligns with single-responsibility design and helps control prompt scope.
-
----
-
-## 3.4 Tool Layer (`src/tools/`)
-
-The tool layer contains external service wrappers and utility functions used by agents.
-
-### Examples
-- search utilities
-- PDF reader and parser tools
-- paper downloading helpers
-- knowledge base interaction tools
-
-### Responsibilities
-- isolate external dependencies
-- hide API and parsing details from agents
-- make the system easier to test and swap implementations later
-
-### Design benefit
-If one tool implementation changes, the agent logic can often remain unchanged.
-
----
-
-## 3.5 Data and Model Layer (`src/models/`)
-
-This layer defines structured schemas for outputs such as paper analysis results.
-
-### Responsibilities
-- enforce output format consistency
-- validate extracted information
-- reduce downstream parsing errors
-
-### Example
-A paper analysis model can include:
-- title
-- authors
-- abstract
-- methods
-- datasets
-- results
-- limitations
-- relevance
-- novelty
-
-### Design benefit
-Using schema validation makes the pipeline more reliable than passing free-form text between all steps.
-
----
-
-## 3.6 Utility Layer (`src/utils/`)
-
-This layer contains supporting services such as:
-
-- LLM configuration
-- embeddings setup
-- knowledge base management
-- environment-dependent helper functions
-
-### Responsibilities
-- centralize model selection
-- configure local or remote LLM backends
-- manage ChromaDB persistence
-- keep environment setup code out of agents
-
----
-
-## 4. End-to-End Data Flow
-
-The system follows a multi-stage research pipeline.
-
-### Step 1: User submits a topic
-The user enters a topic in the Streamlit app.
-
-### Step 2: Search
-The search agent generates candidate paper queries and retrieves possible papers.
-
-### Step 3: Selection
-The workflow chooses relevant papers based on query quality, metadata, and paper availability.
-
-### Step 4: Download and parse
-The parser agent downloads PDFs and converts them into Markdown.
-
-### Step 5: Structured analysis
-The analyzer agent extracts structured research information from each parsed paper.
-
-### Step 6: Synthesis
-The synthesizer agent combines the analyses into a review draft.
-
-### Step 7: Critique
-The critic checks the draft for unsupported or weak statements.
-
-### Step 8: Revision loop
-If the critique detects issues, the workflow revises the synthesis.
-
-### Step 9: Persistence
-The final analysis is stored in ChromaDB for future semantic search and retrieval.
-
----
-
-## 5. Workflow Architecture
-
-The workflow is best understood as a state machine.
-
-### Typical nodes
-- `search_node`
-- `parse_node`
-- `analyze_node`
-- `synthesize_node`
-- `critique_node`
-- `revise_node`
-
-### Transition logic
-- Start with search
-- Continue only when search results are available
-- Parse only papers with valid download links
-- Analyze only successfully parsed papers
-- Synthesize only when enough analyses exist
-- Critique every generated review
-- Loop back to synthesis when critique requests revision
-- End by saving the final result
-
-### Architectural benefit
-This design gives the pipeline control flow without hardcoding all logic into one function.
-
----
-
-## 6. Storage Architecture
-
-The project stores data in three main forms.
-
-### 6.1 Raw PDFs
-Downloaded papers are stored in `data/papers/`.
-
-### 6.2 Parsed Markdown
-Converted paper text is stored in `data/markdown/`.
-
-### 6.3 Vector Database
-Paper summaries and metadata are stored in `data/chroma_db/`.
-
-### Why this matters
-The system preserves both source documents and searchable representations, which makes it possible to inspect, reuse, and retrieve past work.
-
----
-
-## 7. Knowledge Base Architecture
-
-ChromaDB is used as a local semantic store.
-
-### Stored content
-The knowledge base can include:
-- paper title
-- authors
-- abstract
-- methods
-- datasets
-- findings
-- strengths and limitations
-- final analysis summary
-
-### Retrieval purpose
-This supports:
-- semantic search over previously processed papers
-- RAG-style question answering
-- reuse of prior analyses across sessions
-
-### Architectural benefit
-The project behaves like a research memory system instead of a one-shot summarizer.
-
----
-
-## 8. LLM and Backend Strategy
-
-The project supports both local and external generation backends.
-
-### Local backend: Ollama
-Used for:
-- analysis
-- embeddings
-- structured extraction
-- offline or private operation
-
-### Cloud backend: Groq
-Used for:
-- fast generation
-- fallback behavior
-- synthesis tasks when local models are slow
-
-### Strategy
-The project prefers local inference when possible and falls back to faster cloud generation when needed.
-
-### Architectural benefit
-This hybrid setup balances privacy, speed, and cost.
-
----
-
-## 9. Parsing Strategy
-
-PDF parsing is designed with fallback logic.
-
-### Preferred path
-1. Parse with Marker for higher-quality layout handling
-2. Fall back to PyMuPDF4LLM if Marker fails
-
-### Why this matters
-Academic PDFs vary widely:
-- single-column papers
-- two-column papers
-- figures and tables
-- equations
-- scanned or difficult layouts
-
-The fallback strategy improves robustness across paper types.
-
----
-
-## 10. Design Principles
-
-The repo follows these architectural principles:
-
-### Separation of concerns
-UI, workflow, agents, tools, and storage are separated.
-
-### Modularity
-Each step is implemented as an independent component.
-
-### Fallback-first resilience
-The system includes backup paths for search, parsing, and generation.
-
-### Schema-driven data exchange
-Structured models reduce free-form errors.
-
-### Local-first persistence
-Important outputs are stored in local files and vector databases.
-
-### Extensibility
-New agents, tools, or retrieval sources can be added without rewriting the entire app.
-
----
-
-## 11. Strengths of the Architecture
-
-- clear multi-agent decomposition
-- practical workflow control using LangGraph
-- good fit for academic research automation
-- supports both local and cloud inference
-- includes persistent knowledge storage
-- allows critique-and-revise generation
-- can be extended with more search sources or analysis agents
-
----
-
-## 12. Current Limitations
-
-- search quality depends on query quality and source availability
-- some APIs may change behavior or rate limits
-- local model performance depends on machine hardware
-- PDF parsing quality can vary by paper layout
-- persistence may need cleanup during development
-- the project would benefit from more unit tests and a stronger formal interface contract
-
----
-
-## 13. Suggested Future Improvements
-
-- add unit tests for each agent and tool
-- formalize workflow state transitions more strictly
-- add better metadata normalization for papers
-- improve source ranking and deduplication
-- add caching for repeated search and parse results
-- introduce monitoring or logging dashboards
-- document the full environment setup more explicitly
-
----
-
-## 14. Conclusion
-
-The architecture of **Academic Research Agents** is a practical and well-structured implementation of a research automation pipeline.
-
-It combines:
-- a user-facing Streamlit application
-- a LangGraph workflow engine
-- specialized research agents
-- local and external LLM backends
-- persistent semantic storage with ChromaDB
-
-This makes the project suitable for academic literature review support, paper summarization, and research knowledge management.
+- Three papers per run, all from arXiv, found through a general web search.
+- The critic compares the review with the analyses, not with the full papers. A mistake made during analysis can pass.
+- One run at a time.
+- Past runs are listed by reading every log, which is fine for a few hundred runs.

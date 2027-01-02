@@ -14,11 +14,9 @@ The project currently relies on the following services:
 
 - **DuckDuckGo Search API via `ddgs`**
 - **arXiv**
-- **Semantic Scholar**
 - **Ollama**
 - **Groq**
 - **ChromaDB**
-- **Streamlit** (UI layer, not a data API, but part of the system interface)
 
 ---
 
@@ -60,7 +58,7 @@ Used as a free web search layer to discover paper URLs and related academic page
 **Best use in this project:**
 
 - First-pass discovery of candidate papers
-- Scholar-oriented search using `site:arxiv.org`, `site:semanticscholar.org`, etc.
+- Paper search limited to arXiv with `site:arxiv.org`
 - Fallback search when dedicated APIs are unavailable
 
 **Project decision:**  
@@ -86,7 +84,6 @@ Used for academic paper discovery, metadata retrieval, and PDF download from arX
 - Limited to arXiv-hosted content
 - No journal citation graph like some richer academic databases
 - Not suitable for all domains
-- Metadata is useful but not as rich as Semantic Scholar in some cases
 
 **Best use in this project:**
 
@@ -96,37 +93,6 @@ Used for academic paper discovery, metadata retrieval, and PDF download from arX
 
 **Project decision:**  
 arXiv is one of the most important sources in the system because the pipeline is designed around paper download and parsing, and arXiv provides stable access to PDF files.
-
----
-
-### 4.3 Semantic Scholar API
-
-**Role in the project:**  
-Used as an academic search and enrichment source.
-
-**Strengths:**
-
-- Rich academic metadata
-- Often provides citation counts, references, and related papers
-- Better academic ranking than general web search
-- Strong for literature review and paper comparison tasks
-
-**Weaknesses:**
-
-- May require an API key for better usage limits
-- Rate limits can affect large-scale retrieval
-- Availability and depth of metadata may vary by paper
-- Not all papers are covered equally
-
-**Best use in this project:**
-
-- Enriching paper metadata
-- Literature review support
-- Finding related works and citations
-- Ranking papers by academic relevance
-
-**Project decision:**  
-Semantic Scholar is a strong complement to arXiv because it provides richer research context rather than only PDF access.
 
 ---
 
@@ -233,7 +199,6 @@ ChromaDB is a natural fit because the project needs a lightweight local vector s
 |---|---|---:|---:|---|---|---|
 | DuckDuckGo (`ddgs`) | Web search | Yes | No | Broad paper discovery | Easy to use | Unstructured results |
 | arXiv | Academic repository | Yes | No | Paper download and metadata | Reliable PDFs | Limited to arXiv content |
-| Semantic Scholar | Academic API | Mostly | Sometimes | Enrichment and ranking | Rich metadata | Rate limits / key limits |
 | Ollama | Local LLM | Yes | No | Analysis and generation | Private and local | Hardware dependent |
 | Groq | Cloud LLM | No / limited | Yes | Fast synthesis | Very fast | External dependency |
 | ChromaDB | Vector DB | Yes | No | Semantic retrieval | Good for RAG | Not a relational DB |
@@ -245,7 +210,7 @@ ChromaDB is a natural fit because the project needs a lightweight local vector s
 The project is not built around a single API. Instead, it uses a layered design:
 
 1. **DuckDuckGo** for broad discovery  
-2. **arXiv / Semantic Scholar** for academic grounding  
+2. **arXiv** for academic grounding  
 3. **Ollama / Groq** for language reasoning and synthesis  
 4. **ChromaDB** for persistent memory and RAG
 
@@ -260,7 +225,6 @@ This combination provides a good balance between:
 In particular:
 
 - **arXiv** is the most reliable source for direct PDF access
-- **Semantic Scholar** provides richer academic context
 - **Ollama** keeps the system local and reproducible
 - **Groq** improves speed when needed
 - **ChromaDB** enables long-term memory across sessions
@@ -271,7 +235,7 @@ In particular:
 
 ### Preferred flow
 - Use **DuckDuckGo** to discover candidate papers
-- Validate with **arXiv** or **Semantic Scholar**
+- Validate with **arXiv**
 - Download papers from **arXiv**
 - Parse and analyze with **Ollama**
 - Use **Groq** as a fast backup for long synthesis tasks
@@ -304,7 +268,6 @@ The project uses a **hybrid API architecture** rather than depending on a single
 
 - **DuckDuckGo** makes paper discovery easy and free.
 - **arXiv** provides stable paper access and reliable PDFs.
-- **Semantic Scholar** adds academic depth.
 - **Ollama** supports private local inference.
 - **Groq** provides a fast cloud fallback.
 - **ChromaDB** enables semantic memory and RAG.

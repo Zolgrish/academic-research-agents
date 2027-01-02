@@ -112,7 +112,7 @@ def parse_pdf_tool(pdf_path: str) -> str:
                 "output_format": "markdown",
                 "paginate_output": True,
                 "disable_ocr": disable_ocr,
-                "pdftext_workers": 1,  # mặc định mở tiến trình con, trên Windows mỗi tiến trình chạy lại app.py
+                "pdftext_workers": 1,  # mặc định mở tiến trình con, trên Windows mỗi tiến trình chạy lại chương trình chính
             }
             converter = PdfConverter(
                 config=ConfigParser(config).generate_config_dict(),

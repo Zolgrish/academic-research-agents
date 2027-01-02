@@ -46,7 +46,6 @@ Used as a free web search layer to discover paper URLs and related academic page
 - Free and does not require an API key
 - Quick to integrate
 - Good for broad search queries
-- Useful as a fallback when a dedicated academic API fails
 
 **Weaknesses:**
 
@@ -59,40 +58,39 @@ Used as a free web search layer to discover paper URLs and related academic page
 
 - First-pass discovery of candidate papers
 - Paper search limited to arXiv with `site:arxiv.org`
-- Fallback search when dedicated APIs are unavailable
+- Direct search for the topic when the search agent finds fewer than three papers
 
 **Project decision:**  
 DuckDuckGo is used because it is easy to access and has no API key requirement, making it useful for a low-friction search layer.
 
 ---
 
-### 4.2 arXiv API
+### 4.2 arXiv
 
 **Role in the project:**  
-Used for academic paper discovery, metadata retrieval, and PDF download from arXiv-hosted papers.
+The source of every paper. The app reads the details from the paper's page on `arxiv.org` and downloads its PDF. Papers are found through DuckDuckGo, not through arXiv.
 
 **Strengths:**
 
 - Free and public
 - Very strong for machine learning, NLP, and computer science papers
 - Reliable PDF URLs
-- Good metadata consistency
-- Ideal for research papers published as preprints
+- Title, authors and year are in the page itself, so no model has to guess them
 
 **Weaknesses:**
 
 - Limited to arXiv-hosted content
-- No journal citation graph like some richer academic databases
+- No citation counts or related papers
 - Not suitable for all domains
 
 **Best use in this project:**
 
-- Primary source for downloadable research papers
-- High-confidence retrieval of paper metadata and PDFs
-- Main target for the pipeline when direct PDF access is needed
+- Title, authors, year and venue of each paper
+- PDF download
+- Dropping papers whose ID does not exist
 
 **Project decision:**  
-arXiv is one of the most important sources in the system because the pipeline is designed around paper download and parsing, and arXiv provides stable access to PDF files.
+arXiv is the only paper source because the pipeline needs the full text, and arXiv gives free access to the PDF of every paper. The app reads the normal paper page instead of the arXiv API (`export.arxiv.org`), because the API often hung for tens of seconds.
 
 ---
 
@@ -101,7 +99,7 @@ arXiv is one of the most important sources in the system because the pipeline is
 ### 5.1 Ollama
 
 **Role in the project:**  
-Used as the main local LLM backend for analysis and search-related generation.
+Runs the local models that search, analyze papers, answer questions and create embeddings.
 
 **Strengths:**
 
@@ -126,37 +124,36 @@ Used as the main local LLM backend for analysis and search-related generation.
 - Local embeddings via `nomic-embed-text`
 
 **Project decision:**  
-Ollama is used as the primary backend because the project benefits from local inference, privacy, and lower operating cost.
+Reading whole papers takes many tokens, so it runs on a local model, which has no quota and no cost per token.
 
 ---
 
 ### 5.2 Groq API
 
 **Role in the project:**  
-Used as a faster cloud-backed generation layer, mainly for synthesis or backup behavior.
+Runs the larger models that write the review (GPT-OSS 120B), check it (Qwen 3.8 27B) and revise it (GPT-OSS 120B).
 
 **Strengths:**
 
+- Gives access to models too large for a home graphics card
 - Very fast inference
-- Useful when local models are too slow
-- Good fallback when Ollama is unavailable
-- Strong performance for generation-heavy tasks
+- The free tier is enough for this project
 
 **Weaknesses:**
 
-- Requires API key
-- Depends on external service availability
-- Not fully local/private
-- Cost and rate limits depend on plan and usage
+- Requires an API key
+- The free tier has limits per minute and per day, so the critic sometimes has to wait
+- Depends on an external service
+- The paper notes and the drafts leave the computer
 
 **Best use in this project:**
 
-- Literature review synthesis
-- Backup generation for long responses
-- Performance-sensitive tasks
+- Writing and revising the literature review
+- Checking the review against the paper notes
+- Backup for analysis when the local model fails, with a shorter version of the paper
 
 **Project decision:**  
-Groq is included as a complementary service to improve response speed when the system needs a stronger or faster generation model than the local setup can provide.
+Groq writes and checks the review because these steps need a stronger model than the local one but fewer tokens than reading the papers. In a small test with two correct and two wrong reviews, the local model rejected all four, so it may comment on a review but never approve it. Without a Groq key the local model does every step, and the review is not reliably checked.
 
 ---
 
@@ -199,8 +196,8 @@ ChromaDB is a natural fit because the project needs a lightweight local vector s
 |---|---|---:|---:|---|---|---|
 | DuckDuckGo (`ddgs`) | Web search | Yes | No | Broad paper discovery | Easy to use | Unstructured results |
 | arXiv | Academic repository | Yes | No | Paper download and metadata | Reliable PDFs | Limited to arXiv content |
-| Ollama | Local LLM | Yes | No | Analysis and generation | Private and local | Hardware dependent |
-| Groq | Cloud LLM | No / limited | Yes | Fast synthesis | Very fast | External dependency |
+| Ollama | Local LLM | Yes | No | Search, analysis, questions | Private and local | Hardware dependent |
+| Groq | Cloud LLM | Within limits | Yes | Writing and checking the review | Larger models | Limits per minute and per day |
 | ChromaDB | Vector DB | Yes | No | Semantic retrieval | Good for RAG | Not a relational DB |
 
 ---
@@ -226,7 +223,7 @@ In particular:
 
 - **arXiv** is the most reliable source for direct PDF access
 - **Ollama** keeps the system local and reproducible
-- **Groq** improves speed when needed
+- **Groq** gives access to stronger models for writing and checking
 - **ChromaDB** enables long-term memory across sessions
 
 ---
@@ -235,15 +232,17 @@ In particular:
 
 ### Preferred flow
 - Use **DuckDuckGo** to discover candidate papers
-- Validate with **arXiv**
+- Read the details of each paper from its **arXiv** page
 - Download papers from **arXiv**
 - Parse and analyze with **Ollama**
-- Use **Groq** as a fast backup for long synthesis tasks
+- Write, check and revise the review with **Groq**
 - Store outputs in **ChromaDB**
 
 ### Fallback flow
-- If search APIs fail, retry through broad DuckDuckGo queries
-- If local LLM is unavailable, switch to Groq
+- If the search agent finds fewer than three papers, search DuckDuckGo for the topic directly
+- If the local model fails to analyze a paper, use Groq
+- If Groq cannot write the review, use the local model
+- If Groq cannot check the review, mark it as not verified
 - If one PDF parser fails, use the fallback parser
 - If the knowledge base becomes corrupted, reset and rebuild it
 
@@ -269,7 +268,7 @@ The project uses a **hybrid API architecture** rather than depending on a single
 - **DuckDuckGo** makes paper discovery easy and free.
 - **arXiv** provides stable paper access and reliable PDFs.
 - **Ollama** supports private local inference.
-- **Groq** provides a fast cloud fallback.
+- **Groq** writes and checks the review with larger models.
 - **ChromaDB** enables semantic memory and RAG.
 
 This architecture is well-suited for an academic research assistant because it balances **cost, flexibility, and quality** while keeping the pipeline modular and extensible.
